@@ -1,0 +1,1 @@
+探讨编译红米ax5带wifi的QSDK openwrt
