@@ -1,0 +1,20 @@
+# 构建产物与临时目录
+/out/
+/build/
+*.log
+
+# 不跟踪任何被拉取下来的基线源码树
+/qsdk/
+/qsdk-ax5-src/
+
+# 大体积二进制（固件、校准文件）不入库，见 files/README.md
+*.ubi
+*.bin
+*.itb
+*.img
+*.ko
+
+# 编辑器
+.vscode/
+.idea/
+*.swp

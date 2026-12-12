@@ -1,0 +1,72 @@
+name: build
+
+# 轻量质量门：每次 push / PR 秒级跑完（脚本语法、overlay 完整性、帮助自检）。
+# 完整 QSDK 编译已拆到 build-full.yml（手动触发，见 docs/ci-build.md）——
+# 放这里的朴素版本因磁盘不足（标准 runner 仅 14 GB SSD）跑不到头，故移除。
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  selfcheck:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装校验工具
+        run: sudo apt-get update && sudo apt-get install -y shellcheck rsync
+
+      - name: 脚本语法（bash -n）
+        run: |
+          for f in scripts/*.sh; do
+            echo "-> $f"
+            bash -n "$f"
+          done
+
+      - name: shellcheck（不因告警失败）
+        run: shellcheck -x scripts/*.sh || true
+
+      - name: 工作流语法自检（pyyaml）
+        run: |
+          python3 - <<'PY'
+          import glob, sys, yaml
+          bad = False
+          for f in sorted(glob.glob('.github/workflows/*.yml')):
+              try:
+                  yaml.safe_load(open(f, encoding='utf-8'))
+                  print('OK  ', f)
+              except Exception as e:
+                  print('FAIL', f, e); bad = True
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: overlay 关键文件齐全
+        run: |
+          set -e
+          base="overlay/target/linux/ipq60xx"
+          for f in \
+            "$base/files/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts" \
+            "$base/files/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi" \
+            "$base/image/ubinize-ipq60xx_32.cfg" \
+            "$base/image/Makefile" ; do
+            test -f "$f" || { echo "缺失：$f"; exit 1; }
+          done
+
+      - name: image/Makefile 的 recipe 行必须以 tab 缩进
+        run: |
+          set -e
+          f="overlay/target/linux/ipq60xx/image/Makefile"
+          bad=$(grep -nP '^ +(?=\$\(|\$\(call|mkdir|PATH=|sed -e|gzip|dd if|cp |\$\(CP\))' "$f" || true)
+          if [ -n "$bad" ]; then
+            echo "以下行的缩进疑似空格而非 tab："; echo "$bad"; exit 1
+          fi
+
+      - name: verify-helper 参数解析自检
+        run: |
+          bash ./scripts/fetch-base.sh        --help > /dev/null
+          bash ./scripts/build.sh             --help > /dev/null
+          bash ./scripts/apply-overlays.sh    --help > /dev/null
+          bash ./scripts/collect-artifacts.sh --help > /dev/null

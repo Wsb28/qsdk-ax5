@@ -1,0 +1,57 @@
+# 阶段验收清单
+
+> 打勾前请贴出对应证据（串口日志片段 / 命令输出），避免"看起来对了"。
+
+## 阶段 0：基线与环境
+
+- [ ] `fetch-base.sh --variant primary` 拉取成功，`git rev-parse HEAD` 与固定 commit 一致
+- [ ] `apply-overlays.sh` 铺入后四个关键文件到位（DTS ×2、ubinize cfg、image/Makefile）
+- [ ] `feeds update -a && feeds install -a` 无报错
+- [ ] 先成功编出一次**参考机型**（未改动的基线目标）的镜像，确认工具链正常
+- [ ] 构建机资源：磁盘 ≥ 60GB、内存 ≥ 8GB、`nproc` ≥ 4
+      （若走 GitHub Actions：标准 runner 仅 14GB SSD，见 `docs/ci-build.md`，必要时用自托管 runner）
+
+## 阶段 1：设备适配 + 无无线过渡件
+
+- [ ] `.config` 中 `CONFIG_TARGET_ipq60xx_ipq60xx_32=y`（32 位目标）
+- [ ] 产出 `*-squashfs-factory.ubi`（`file` 判为 `UBI image, version 1`）
+- [ ] 不死 U-Boot 网页刷入后可启动，串口可进控制台
+- [ ] LuCI 可访问；WAN 口 DHCP 拿到地址；1WAN + 3LAN 口序正确
+- [ ] LuCI 内刷 `*-sysupgrade.bin` 成功，配置保留
+- [ ] 开机剩余内存 ≥ 100MB（无无线过渡件应显著高于带无线）
+
+## 阶段 2：无线打通
+
+- [ ] `dmesg | grep -i ath11k` 无 firmware 加载失败
+- [ ] `wlan0`（2.4G）与 `wlan1`（5G）都出现（`iw dev`）
+- [ ] 能扫描到周边 AP（`iw dev wlan0 scan | grep SSID`）
+- [ ] 能关联并拿到 DHCP，能 ping 通外网
+- [ ] 5G 频段可用（很多失败案例只起来 2.4G）
+- [ ] 重启后无线自动起来，无需手工 `wifi up`
+- [ ] 开机剩余内存仍 ≥ 40MB
+
+## 阶段 3：性能与稳定性
+
+- [ ] 有线 iperf3 双向吞吐达标（千兆口）
+- [ ] 5G 近距离 iperf3 达标
+- [ ] 24 小时常驻无 OOM、无驱动崩溃（`dmesg` 干净）
+- [ ] CPU 调频生效（`cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor`）
+
+## 阶段 4：内核 6.x（换基）
+
+- [ ] 换基到 `qualcommax/ipq60xx`（6.6 / 6.12）后可编出镜像
+- [ ] AX5 的 DTS 与分区定义已复用到新基
+- [ ] 启动成功、无线可用（ath11k）
+- [ ] 与 5.4 版做吞吐与稳定性对比
+
+---
+
+## 当前进度
+
+| 阶段 | 状态 | 备注 |
+| --- | --- | --- |
+| 0 | 未开始 | 骨架已就绪，待首次完整构建 |
+| 1 | 草稿 | DTS 与镜像配方草稿已入 `overlay/`，未编译验证 |
+| 2 | 未开始 | 关键：DTS 缺无线节点 + ath11k 固件/校准 |
+| 3 | 未开始 | — |
+| 4 | 未开始 | 参考 `openwrt-ipq60xx/openwrt-legacy`（已含 `redmi,ax5`） |

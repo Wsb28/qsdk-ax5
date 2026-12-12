@@ -1,0 +1,87 @@
+# 云端编译（GitHub Actions）
+
+本机跑不动时，用 GitHub 的 runner 编固件。工作流文件：`.github/workflows/build-full.yml`
+（另有 `.github/workflows/build.yml` 只做秒级自检）。
+
+---
+
+## 一、先认清 runner 的真实规格
+
+| 项 | 标准 runner（`ubuntu-22.04`） |
+| --- | --- |
+| CPU / 内存 | 4 vCPU / 16 GB |
+| 磁盘 | **仅 14 GB SSD** |
+| 大临时盘 `/mnt` | **已不再保证存在**（GitHub runner-images #13587，2026-01 起改为单盘） |
+| 单 job 上限 | 6 小时 |
+| 免费额度 | 公开仓库无限；私有仓库 2000 分钟/月 |
+
+QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时。所以本工作流：
+
+1. 第一步**清理**无需的预装目录（dotnet / android / ghc / boost / powershell / swift / node_modules /
+   gcloud-sdk / hostedtoolcache / CodeQL，外加 docker 镜像与 apt 缓存），常见可腾出十几到二十几 GB。
+2. 在 `/mnt` 与 `/` 里**挑可用空间最大的盘**做构建根，不强依赖 `/mnt`。
+3. **闸门**：清理后可用若 < **20 GiB** 直接失败并说明原因，不白跑几小时。
+
+> 仍可能不够。真遇到磁盘顶不住，两条出路：把仓库设为**临时公开**来用免费额度，或改用
+> **自托管 runner**（自己的机器/云主机，把机器规格拉到 4C/16G/100GB+），工作流不用改。
+
+---
+
+## 二、怎么触发
+
+1. 把本仓推到 GitHub。
+2. **Actions → build-full → Run workflow**，按下表填参数：
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `variant` | `primary` | `primary`=everything411/qsdk 的 `ipq60xx`；`ax5`=xmb505 的 `Redmi-AX5` |
+| `stage` | `1` | 选 `configs/diffconfig-stageN`；留空走 `make defconfig` 默认 |
+| `config_file` | 空 | 显式指定 `configs/` 下文件名，优先于 `stage` |
+| `jobs` | 空 | 并行任务数，留空=按核数（runner 为 4） |
+| `base_commit` | 空 | 覆盖脚本内置的固定 commit，仅排障用 |
+| `use_cache` | 开 | 缓存 `dl/` 下载包，**二次构建提速最明显** |
+| `skip_download` | 关 | 跳过 `make download` |
+
+命令行等价：`gh workflow run build-full.yml -f variant=primary -f stage=1`
+
+---
+
+## 三、工作流做了什么
+
+```
+检出本仓 → 环境信息 → 扩展磁盘 → 装依赖 → 拉基线(固定 commit) → 恢复 dl 缓存
+→ 铺 overlay → 记录基线指纹 → 构建(tee 落盘) → 收产物 → 上传产物 / 上传日志
+```
+
+- **拉基线**用 `scripts/fetch-base.sh`，钉在固定 commit，保证可复现；`feeds.conf` 是
+  `src-link` 指向树内 `qca/feeds`，所以必须整棵树克隆。
+- **构建**用 `scripts/build.sh`，顺序 `feeds update/install → 合并配置 → olddefconfig →
+  make download → make`，输出经 `tee` 落到 `build.log`。
+- 依赖列表按 Ubuntu 22.04 的 OpenWrt 编译依赖补齐（含常被漏的 `bc`、`cpio`、
+  `libarchive-tools`、`quilt`、`gperf`、`diffstat`、`libtool-bin`，以及 `python` 软链）。
+
+---
+
+## 四、产物在哪
+
+| Artifact | 内容 |
+| --- | --- |
+| `ax5-<variant>-stage<N>` | `out/` 下全部固件：`*-squashfs-factory.ubi`、`*-sysupgrade.bin`、可选 `*.itb`，以及 `SHA256SUMS` |
+| `build-log-<variant>` | 构建日志**末 5000 行**，失败时用它定位（完整 `V=s` 输出过大，只留尾部） |
+
+- `factory.ubi` → 不死 U-Boot 网页（192.168.1.1）刷入。
+- `sysupgrade.bin` → LuCI 系统升级页日常升级。
+
+---
+
+## 五、常见失败的对应处理
+
+| 症状 | 处理 |
+| --- | --- |
+| 第一步就 `可用空间不足 20 GiB` | 换更大磁盘的 runner / 自托管 runner；或先把仓库设公开 |
+| 6 小时超时被 kill | 开 `use_cache` 重跑（第二次命中 `dl/` 后会快很多）；或缩小构建范围 |
+| `feeds update` 超时 | 重跑；或把 `feeds.conf` 换成 HTTPS 镜像源 |
+| 编译中途某包报错 | 取 `build-log-*` artifact 的尾部，按 `docs/troubleshooting.md` 定位 |
+| `python: command not found` | 工作流已建 `python3` 软链；若仍报，检查 `.config` 里自定义脚本 |
+
+> 本工作流只做**编排**：脚本逻辑仍在 `scripts/`，本地能跑的命令在云端跑的是同一套，便于两边比对。
