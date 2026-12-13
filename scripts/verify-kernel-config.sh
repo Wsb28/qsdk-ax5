@@ -108,6 +108,16 @@ check_on SMP                 "4 核 SMP"
 check_on AEABI               "EABI"
 check_on MMU                 "MMU"
 
+echo "== 32 位串口 console（ttyMSM0，BLSP1 UART3 / qcom,msm-uartdm） =="
+check_on ARCH_QCOM           "SERIAL_MSM 的硬依赖"
+check_on SERIAL_MSM          "UARTDM 驱动，匹配 qcom,msm-uartdm，注册 ttyMSM"
+check_on SERIAL_MSM_CONSOLE  "console=ttyMSM0 生效，连带 earlycon"
+check_on SERIAL_CORE         "串口核心层"
+check_on SERIAL_CORE_CONSOLE "串口 console 支撑"
+check_on TTY                 "TTY 层"
+check_on VT                  "虚拟终端（console 归属）"
+check_on VT_CONSOLE          "VT console 支撑"
+
 echo "== 设备树登记 =="
 MK=""
 for d in "$TREE"/qca/src/linux-*; do

@@ -209,3 +209,61 @@
 
 **注**：即便用 `git push`（本地已 `chmod +x`），git 会把 755 记成 mode `100755`、检出即带 `+x`；
 但网页上传 / 拖拽会丢，所以流程兜底不能省。
+
+## 九、第四次真机串口：进内核后完全静默（2026-12-14，ttyMSM0 驱动缺失）
+
+第三次云编译通过、产物收窄为仅 AX5 后，`factory.ubi` 刷机启动，U-Boot 这一侧**全部成功**，
+问题第一次落到「跳进内核之后」。
+
+**现象（串口）**
+
+- UBI 正常：`attached mtd1`、72 MiB、3 个用户卷；从 `kernel` 卷读出 **3936256 字节**。
+- FIT 正常：`Using 'config@cp03-c1' configuration`，kernel@1 + fdt@cp03-c1（**ipq6018-ax5.dtb**，
+  56758 字节）crc32/sha1 校验 OK；解压 OK、设备树装载 OK。
+- 打完 `Starting kernel ...` 之后**再无任何字符**，串口静默。
+
+**先排除两个误判**
+
+- 上一轮怀疑的 `Read 0 bytes from volume kernel` **不是读到空**：那是 U-Boot `ubi read` 在未给长度时
+  的前置回显，真正长度看紧随的 `Using max size (3936256)`；卷有内容。
+- `Config not available` 已随 `config@cp03-c1` 修复消失，本轮 FIT 配置选择成功。
+
+**根因：32 位内核配置里一个串口驱动都没开**
+
+- 设备树 `chosen` 写的是 `console=ttyMSM0,115200n8`、`stdout-path="serial0:115200n8"`，
+  串口硬件是 **BLSP1 UART3**，`compatible = qcom,msm-uartdm`。
+- 但 32 位 `ipq60xx_32/config-default`（照抄厂商配置）里没有任何串口驱动符号：
+  没有 `SERIAL_MSM`、`SERIAL_CORE`，反而显式 `# CONFIG_SERIAL_QCOM_GENI is not set`，
+  也没有 `TTY`/`VT`。UARTDM 对应的是老的 **msm_serial**，不是 GENI。
+- 没有驱动 ⇒ `ttyMSM0` 注册不出来 ⇒ `console=ttyMSM0` 找不到设备 ⇒ 内核在正常运行，
+  但日志一个字都出不到这个串口。属「console 没挂上」而非「内核崩了」。
+
+**5.4 内核里的准确符号（已核对 Kconfig v5.4.213）**
+
+- `CONFIG_SERIAL_MSM=y`：`drivers/tty/serial/msm_serial.c`，`depends on ARCH_QCOM`，
+  `select SERIAL_CORE`，匹配 `qcom,msm-uartdm`/`qcom,msm-uart`，注册名 `ttyMSM`。
+- `CONFIG_SERIAL_MSM_CONSOLE=y`：`depends on SERIAL_MSM=y`，`select SERIAL_CORE_CONSOLE`
+  和 `SERIAL_EARLYCON` —— 开它 `console=ttyMSM0` 才生效，并顺带 earlycon（解压后尽早有输出）。
+- 依赖前提：`CONFIG_ARCH_QCOM=y`（本文件原先没有该符号，需显式置 y）。
+- 另补 `SERIAL_CORE`/`SERIAL_CORE_CONSOLE`/`TTY`/`VT`/`VT_CONSOLE` 基本支撑。
+- **不要**加 `SERIAL_OF_PLATFORM`：那是 8250 端口 DT 枚举专用（`depends SERIAL_8250`），
+  msm_serial 自带 OF 匹配表。
+
+**验证（本地，无需编译器）**
+
+- 用基线 `scripts/kconfig.pl` 按真实合并链 generic `config-5.4` → target `config-5.4`
+  → `ipq60xx_32/config-default` 实跑合并：最终配置中 `ARCH_QCOM`、`SERIAL_MSM`、
+  `SERIAL_MSM_CONSOLE`、`SERIAL_CORE(_CONSOLE)`、`SERIAL_EARLYCON`、`TTY`、`VT`、`VT_CONSOLE`
+  全部为 `=y`，且每个符号只有一行、未被上游 not set 压掉；`ARCH_MULTI_V7/CPU_V7/VFP/NEON` 仍为 y。
+- `verify-kernel-config.sh` 新增「32 位串口 console」一节，逐项核对上述符号，CI 可直接 FAIL 暴露回归。
+
+**判据**
+
+- 云端：构建后校验新增 8 项串口/TTY 符号全 `[OK]`。
+- 真机：重刷后 `Starting kernel ...` 之下应出现内核解压缩与启动日志（`Booting Linux on physical CPU`、
+  `Serial: ... msm_serial`、`console [ttyMSM0] enabled`），不再静默。
+
+**仍未覆盖**
+
+- 串口一旦有输出，可能再暴露下一层卡点（根文件系统挂载、switch/EDMA probe 等），需据新日志继续。
+- 阶段二 ath11k 无线、`board-2.bin`、WCSS/Q6 节点、内存档位仍未做。

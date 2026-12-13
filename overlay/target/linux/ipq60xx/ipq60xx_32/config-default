@@ -269,3 +269,30 @@ CONFIG_X509_CERTIFICATE_PARSER=y
 # 取值一律跟 Kconfig 默认（多数是 not set），确有功能需要再改 y。
 # netfilter：DSCP remark target 的 conntrack 扩展（QSDK 私有符号）
 # CONFIG_NF_CONNTRACK_DSCPREMARK_EXT is not set
+
+# --- 32 位串口 console（ttyMSM0）---
+# 现象：U-Boot 已成功把 FIT 内核（config@cp03-c1 / ipq6018-ax5.dtb）装载、
+# 校验、解压并跳到入口，串口停在 "Starting kernel ..." 之后再无任何输出。
+# 根因：32 位目标的这份 config-default 里没有任何串口驱动符号（照抄的厂商
+# 32 位配置默认把 SERIAL_QCOM_GENI 等关掉，且从未开 SERIAL_MSM）。设备树
+# chosen 写的是 console=ttyMSM0 / stdout-path=serial0，串口硬件是 BLSP1
+# UART3（compatible qcom,msm-uartdm）。没有驱动 -> ttyMSM0 注册不出来 ->
+# 内核在跑但 console 没挂到这个口上，串口自然静默。
+# 5.4 内核里该 UARTDM 由 drivers/tty/serial/msm_serial.c 驱动，Kconfig 符号：
+#   SERIAL_MSM（tristate，depends ARCH_QCOM，select SERIAL_CORE，匹配
+#   qcom,msm-uart / qcom,msm-uartdm，注册名 ttyMSM）
+#   SERIAL_MSM_CONSOLE（bool，depends SERIAL_MSM=y，select SERIAL_CORE_CONSOLE
+#   和 SERIAL_EARLYCON）——开它才有 console=ttyMSM0，并顺带 earlycon。
+# SERIAL_MSM 的硬依赖是 ARCH_QCOM；本文件原先没有该符号，显式置 y。
+CONFIG_ARCH_QCOM=y
+CONFIG_SERIAL_MSM=y
+CONFIG_SERIAL_MSM_CONSOLE=y
+CONFIG_SERIAL_CORE=y
+CONFIG_SERIAL_CORE_CONSOLE=y
+CONFIG_SERIAL_EARLYCON=y
+# msm_serial.c 自带 of_device_id（qcom,msm-uartdm / qcom,msm-uart）走 platform
+# 枚举，不依赖 8250 的 SERIAL_OF_PLATFORM，故不引入该符号。
+# 串口 console 归属 TTY 层；保持基本 TTY 可用
+CONFIG_TTY=y
+CONFIG_VT=y
+CONFIG_VT_CONSOLE=y
