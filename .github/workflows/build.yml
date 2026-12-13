@@ -89,6 +89,17 @@ jobs:
             test -f "$f" || { echo "缺失：$f"; exit 1; }
           done
 
+      - name: 铺入后补执行位逻辑存在（防 mkits.sh Error 126）
+        run: |
+          set -e
+          # include/image.mk 以 $(TOPDIR)/scripts/mkits.sh 路径直接执行它；该文件在
+          # GitHub 上易丢 +x，apply-overlays.sh 铺入后必须补位，否则镜像阶段报 Error 126。
+          test -f overlay/scripts/mkits.sh || { echo "缺失：overlay/scripts/mkits.sh"; exit 1; }
+          grep -q 'chmod +x' scripts/apply-overlays.sh || {
+            echo "scripts/apply-overlays.sh 未在铺入后给 overlay 脚本补可执行位：include/image.mk 会直接执行 scripts/mkits.sh，权限不对会在镜像阶段报 Error 126"
+            exit 1
+          }
+
       - name: verify-helper 参数解析自检
         run: |
           bash ./scripts/fetch-base.sh            --help > /dev/null

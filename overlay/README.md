@@ -42,6 +42,12 @@
 GitHub 网页上传或某些检出方式会丢可执行位，早前用 `[ -x ... ]` 判定会**静默跳过**登记，
 表现为云端「铺 overlay」只打印两行、`Makefile` 里却没有 `ipq6018-ax5.dtb`。
 
+反过来，`overlay/scripts/mkits.sh` 会被**基线的镜像 Makefile 直接执行**
+（`include/image.mk` 里是 `$(TOPDIR)/scripts/mkits.sh …`，不走解释器回退），所以它**必须带 `+x`**。
+为不依赖推送时是否保住权限位，`apply-overlays.sh` 铺入后会遍历 overlay 下所有 `*.sh`、
+按目标树内**是否存在**补 `chmod +x`（日志会打印 `补执行位：scripts/mkits.sh`）。缺这一位时，
+构建会在**镜像阶段最后一步**报 `Permission denied` / `Error 126`，前面全部白跑。
+
 登记口径：定位「第一条同族 `ipq6018-*.dtb` 条目行」并在其前插一行，行尾是否带反斜杠都不影响
 判定；插入点的 `dtb-$(CONFIG_xxx)` 块必须是 `CONFIG_ARCH_QCOM`，否则直接报错退出、不改文件；
 重复执行会跳过。该文件里同名的 QCOM 列表块有两处（`ifeq ($(CONFIG_IPQ_FLASH_16M_PROFILE),y)`

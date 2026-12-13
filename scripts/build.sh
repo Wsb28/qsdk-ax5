@@ -117,6 +117,14 @@ fi
 
 cd "$TREE"
 
+# 兜底：overlay 里的 scripts/mkits.sh 会被 include/image.mk 以路径直接执行（不走解释器
+# 回退），若因权限位丢失而没补上，会在镜像阶段最后一步报 Permission denied / Error 126。
+# 正常路径由 apply-overlays.sh 铺入时补位，这里对「手工跳步只跑 build.sh」再兜一次。
+if [ -f scripts/mkits.sh ] && [ ! -x scripts/mkits.sh ]; then
+	chmod +x scripts/mkits.sh
+	log "兜底补执行位：scripts/mkits.sh"
+fi
+
 log "step 1/4: feeds update"
 ./scripts/feeds update -a
 

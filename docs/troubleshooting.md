@@ -167,3 +167,45 @@
   `Config not available`，就把**原厂能用固件**的配置节点名对齐：刷回原固件后，在它的 U-Boot 命令行里
   `ubi part fs` → `ubi read 0x44000000 kernel` → `fdt print /configurations`，把输出的配置节点名发回来，
   改 `overlay/target/linux/ipq60xx/image/Makefile` 里的 `-c` 一处字符串即可。
+
+## 八、第三次云编译复盘：镜像阶段 Permission denied（2026-12-13，第三次 CI）
+
+这一轮前面全过了，卡在**最后一步**——生成 FIT 时执行 `scripts/mkits.sh` 被拒。
+
+**现象**
+
+- 时间线：15:40 起构建，16:04:09 在 `make -C image compile install` 阶段失败，`exit code 2`。
+- 结尾几行：
+  `.../qsdk-ax5-src/scripts/mkits.sh -D ipq6018-ax5 … -c "config@1" …`
+  → `bash: line 1: .../qsdk-ax5-src/scripts/mkits.sh: Permission denied`
+  → `make[5]: *** [Makefile:142: kernel_prepare] Error 126` → 一路冒到 `world` 失败。
+- 这不是「编译挂了」：内核、`zImage`/`Image`/`Image.gz`/`Image.lzma` 都编出来了，
+  `ipq6018-ax5.dtb` 也编出来了，`verify-kernel-config.sh` 里内核符号落定（NEW）、ARM 平台族、
+  设备树登记全 `[OK]`。只差生成 FIT 这一跳。
+
+**根因：又是可执行位丢失，这次是 `scripts/mkits.sh`**
+
+- `include/image.mk` 的 `Image/BuildKernel/MkFIT` 宏是**直接以路径执行**脚本
+  （`$(TOPDIR)/scripts/mkits.sh …`），不做解释器回退，所以该文件必须带 `+x`。
+- 本仓 overlay 覆盖了一份 `scripts/mkits.sh`（让 `-c` 生效，见第七节），
+  `apply-overlays.sh` 用 `rsync -a` 铺进源码树——`rsync -a` 保留源权限，而 overlay 源文件经
+  **网页上传 / 某些检出方式**推到 GitHub 后丢掉 `+x`，铺进树里就是 644 ⇒ 执行被拒。
+- 之前工作流里的 `chmod +x scripts/*.sh` 只覆盖**仓库根**的 `scripts/`，管不到 overlay 下、
+  更管不到铺进源码树后的 `<树>/scripts/mkits.sh`。
+
+**修法（本仓已改）**
+
+- `apply-overlays.sh` 铺入后，遍历 overlay 下所有 `*.sh`，按目标树内**是否存在**补 `chmod +x`
+  （不依赖 overlay 源权限位）；日志里会打印 `补执行位：scripts/mkits.sh`。
+- 工作流「铺入 overlay」一步的兜底 chmod 扩到 `overlay/scripts/*.sh`，并在铺完后对
+  `$QS/scripts/mkits.sh` 再显式补一次。
+- `build.sh` 在 `cd "$TREE"` 后对缺 `+x` 的 `scripts/mkits.sh` 再兜一次（防手工跳步）。
+- `build.yml` 自检新增一条：断言 `apply-overlays.sh` 含补位逻辑、`overlay/scripts/mkits.sh` 存在，防回归。
+
+**判据**
+
+- 本地：`bash scripts/apply-overlays.sh --tree <源码树>` 后，`test -x <树>/scripts/mkits.sh` 为真。
+- 云端：日志里出现 `补执行位：scripts/mkits.sh`；不再出现 `Permission denied / Error 126`。
+
+**注**：即便用 `git push`（本地已 `chmod +x`），git 会把 755 记成 mode `100755`、检出即带 `+x`；
+但网页上传 / 拖拽会丢，所以流程兜底不能省。

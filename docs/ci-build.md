@@ -60,7 +60,9 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
   `scripts/patch-vendor-tree.sh`，把 `ipq6018-ax5.dtb` 登记进内核树的
   `arch/arm/boot/dts/Makefile`。本基线的内核是**外部内核树**（`qca/src/linux-5.4`），
   `target/linux/*/files/` 与 `patches-*` 都不生效，板级资产必须落在内核树里。
-  该步会先 `chmod +x scripts/*.sh` 兜底；登记调用**不依赖可执行位**（按存在性判定 +
+  该步会先 `chmod +x scripts/*.sh overlay/scripts/*.sh` 兜底；铺入后还会遍历 overlay 下所有
+  `*.sh` 按目标树内存在性补 `+x`（`include/image.mk` 会直接执行 `scripts/mkits.sh`，权限不对会在
+  镜像阶段报 `Error 126`）。登记调用**不依赖可执行位**（按存在性判定 +
   `bash` 显式解释执行），避免网页上传丢了 mode 位时被静默跳过。
 - **校验内核配置** 用 `scripts/verify-kernel-config.sh`：核对内核 `.config` 里
   `ARCH_MULTIPLATFORM`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON` 都已落定、设备树已进树并登记。
@@ -103,5 +105,6 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
 | `[build][ERROR] 找不到 merge_config.sh（scripts/config/ 与 scripts/ 下都没有）`（exit 1） | 实测 everything411/qsdk 的 `ipq60xx` 分支**根本没有** `merge_config.sh`：`scripts/merge_config.sh` 返回 404，`scripts/` 下只有 `config`、`config/`、`diffconfig.sh`、`kconfig.pl` 等。`build.sh` 已改为**自带合并实现**（awk 就地叠加差量，语义等价 `merge_config.sh -m`，符号名含连字符也正确识别），不再依赖树内脚本，避免 QSDK/派生树缺脚本、或各版本输出语义不一致 |
 | `ARMv4 based platforms (FA526) (ARCH_MULTI_V4) [N/y/?] (NEW) aborted!`，`syncconfig` / `include/config/auto.conf.cmd` 报错（2026-12-13 CI 实测） | 切到 `ARCH=arm` 后，`ARCH_MULTIPLATFORM`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON` 这些「只在 arm 侧可见」的符号在通用配置（`target/linux/generic/config-5.4`）与目标配置里都没有值，`conf --syncconfig` 便逐条交互式提问，CI 里 stdin 不可交互 ⇒ aborted。修法：写进子目标 `target/linux/ipq60xx/ipq60xx_32/config-default`（随 overlay 铺入，本仓已补 263 行）。注意往 `configs/diffconfig-*`（OpenWrt 顶层 `.config`）里塞内核符号**不生效** |
 | 镜像阶段取不到 `ipq6018-ax5.dtb` / 只出别的板子镜像 | 设备树落点错了：本基线的内核是**外部内核树**，OpenWrt 不复制 `target/linux/ipq60xx/files/`、也不套 `patches-5.4/`；且 32 位 `DTS_DIR` 是 `arch/arm/boot/dts`，dtb 必须在内核 `dtb-y` 列表里。修法：DTS 放 `overlay/qca/src/linux-5.4/arch/...`，并用 `scripts/patch-vendor-tree.sh` 登记 `ipq6018-ax5.dtb` |
+| 镜像阶段 `scripts/mkits.sh: Permission denied` → `Error 126`（2026-12-13 CI 实测） | `include/image.mk` 以 `$(TOPDIR)/scripts/mkits.sh` 路径**直接执行**它，该文件在 GitHub 上丢了 `+x`，而工作流只 `chmod +x scripts/*.sh` 管不到 overlay。修法：`apply-overlays.sh` 铺入后按目标树内存在性给 overlay 下所有 `*.sh` 补 `+x`（日志打印 `补执行位：scripts/mkits.sh`），工作流与 `build.sh` 各再兜一次 |
 
 > 本工作流只做**编排**：脚本逻辑仍在 `scripts/`，本地能跑的命令在云端跑的是同一套，便于两边比对。

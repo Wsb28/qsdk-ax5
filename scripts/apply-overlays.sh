@@ -94,6 +94,23 @@ if [ "$DRY_RUN" = "0" ]; then
 
 	fi
 
+	# 补可执行位：overlay 里的 *.sh 推到 GitHub 后常常丢掉 +x（网页上传、某些检出
+	# 方式都会），而 include/image.mk 的 Image/BuildKernel/MkFIT 是直接以
+	# $(TOPDIR)/scripts/mkits.sh 路径执行它的 —— 权限不对会在「镜像阶段最后一步」
+	# 才报 Permission denied / Error 126，白等一整轮构建。
+	# 这里按目标树内「实际存在」的文件补 +x，不依赖 overlay 源是否带执行位。
+	while IFS= read -r -d '' _ovsrc; do
+		_ovrel="${_ovsrc#"$OVERLAY"/}"
+		case "$_ovrel" in
+			*.sh)
+				if [ -e "$TREE/$_ovrel" ]; then
+					chmod +x "$TREE/$_ovrel"
+					log "补执行位：$_ovrel"
+				fi
+				;;
+		esac
+	done < <(find "$OVERLAY" -type f -print0)
+
 	# 内核树设备树登记：全量与 --file 模式都要做，且不依赖脚本的可执行位——
 	# GitHub 网页上传（或某些检出方式）会丢可执行位，早前用 `[ -x ... ]` 判定会静默
 	# 跳过登记，表现为「Makefile 里没登记 ipq6018-ax5.dtb」却一路编译到内核才报错。
