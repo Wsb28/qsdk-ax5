@@ -77,12 +77,16 @@ define Image/BuildKernel/template
 	$(if $(CONFIG_IB_STANDALONE), $(if $(call DebugFileCheck), $(CP) $(call DebugImageName) $(BIN_DIR)/$(IMG_PREFIX)-vmlinux.elf), $(CP) $(call DebugImageName) $(BIN_DIR)/$(IMG_PREFIX)-vmlinux.elf)
 endef
 
-define Image/BuildKernel/ipq60xx_32
-	$(foreach device, $(call FindDeviceTrees, ipq6018-), \
-		$(call Image/BuildKernel/$(1),$(device),$(IPQ60XX_32_KERNEL_LOADADDR));)
+# 红米 AX5 单机型：32 位只枚举并编译本机 dtb。
+# 不再对内核树里自带的高通参考板（cp01-c1/c3/c4/c5、cp02-c1、cp03-c1、
+# db-cp01 及多板合集 cpxx）逐个生成 FIT，避免无用镜像拖慢构建、撑大 artifact。
+# factory.ubi 在下方 Image/Build/squashfs 里单独用 ipq6018-ax5.dtb 生成，
+# 不依赖这里的设备枚举，因此收窄不影响刷机主产物。
+IPQ60XX_32_DEVICES := ipq6018-ax5
 
-	$(call Image/BuildKernel/MultiDTBFIT,ipq6018-cpxx, \
-		$(call FindDeviceTrees, ipq6018-), $(IPQ60XX_32_KERNEL_LOADADDR))
+define Image/BuildKernel/ipq60xx_32
+	$(foreach device, $(IPQ60XX_32_DEVICES), \
+		$(call Image/BuildKernel/$(1),$(device),$(IPQ60XX_32_KERNEL_LOADADDR));)
 endef
 
 define Image/BuildKernel/generic

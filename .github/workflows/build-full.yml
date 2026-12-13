@@ -191,6 +191,7 @@ jobs:
           sha256sum \
             overlay/target/linux/ipq60xx/ipq60xx_32/config-default \
             overlay/target/linux/ipq60xx/image/Makefile \
+            overlay/scripts/mkits.sh \
             overlay/qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts \
             overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts \
             overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi

@@ -50,6 +50,7 @@ jobs:
             "overlay/target/linux/ipq60xx/ipq60xx_32/config-default" \
             "overlay/target/linux/ipq60xx/image/ubinize-ipq60xx_32.cfg" \
             "overlay/target/linux/ipq60xx/image/Makefile" \
+            "overlay/scripts/mkits.sh" \
             "overlay/qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts" \
             "overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts" \
             "overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi" ; do
@@ -70,6 +71,16 @@ jobs:
           if [ -n "$bad" ]; then
             echo "以下行的缩进疑似空格而非 tab："; echo "$bad"; exit 1
           fi
+
+      - name: mkits.sh 已让 -c 生效（FIT 配置节点名）
+        run: |
+          set -e
+          f="overlay/scripts/mkits.sh"
+          bash -n "$f"
+          grep -q 'CONFIGDEF#config@' "$f" || {
+            echo "$f 解析了 -c 却没用它：红米 AX5 的 U-Boot 会挑不到 configuration 节点、报 Config not available"
+            exit 1
+          }
 
       - name: 关键脚本齐全
         run: |

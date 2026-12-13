@@ -32,6 +32,7 @@
 | `target/linux/ipq60xx/ipq60xx_32/config-default` | **覆盖** | 32 位内核配置：补齐 `ARCH_MULTIPLATFORM`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON` 等「arm 侧才可见、通用配置里没有值」的符号，否则内核 `syncconfig` 会交互式提问并中止。 |
 | `target/linux/ipq60xx/image/ubinize-ipq60xx_32.cfg` | 新增 | UBI 卷布局：`kernel` / `ubi_rootfs` / `rootfs_data`(autoresize)。 |
 | `target/linux/ipq60xx/image/Makefile` | **覆盖** | 比基线多 11 行：为 AX5 生成 `fit-ax5-nand.itb` 与 `*-squashfs-factory.ubi`。 |
+| `scripts/mkits.sh` | **覆盖** | 比基线多一行：让 `-c` 生效，FIT 的 configuration 节点名成为 `config@cp03-c1`。基线把 `-c` 解析进 `CONFIGDEF` 后从未使用，`include/image.mk` 传的配置名全落空、只剩 `config@1`；红米 AX5 的 U-Boot（高通 `config_select`）按板名挑 `/configurations` 节点，挑不到就报 `Config not available` 停在命令行。详见 `docs/troubleshooting.md` 第七节。 |
 
 配套的定点登记（`scripts/patch-vendor-tree.sh`）：把 `ipq6018-ax5.dtb` 加进内核树
 `arch/arm/boot/dts/Makefile` 的 `dtb-$(CONFIG_ARCH_QCOM)` 列表。32 位构建的 `KERNELNAME`

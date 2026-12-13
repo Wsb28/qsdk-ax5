@@ -147,6 +147,29 @@ else
 	fi
 fi
 
+echo "== FIT 配置节点名（U-Boot 挑 configuration 用） =="
+FITSRC=""
+for f in "$TREE"/build_dir/target-*/linux-ipq60xx_${SUBTARGET}/fit-*-nand.itb; do
+	[ -f "$f" ] || continue
+	FITSRC="$f"
+	break
+done
+if [ -z "$FITSRC" ]; then
+	for f in "$TREE"/build_dir/target-*/linux-ipq60xx_${SUBTARGET}/fit-*-nand.its; do
+		[ -f "$f" ] || continue
+		FITSRC="$f"
+		break
+	done
+fi
+if [ -z "$FITSRC" ]; then
+	printf '  [skip] 未找到 fit-*-nand.itb/.its（镜像配方可能还没跑到）\n'
+elif grep -qa 'config@cp03-c1' "$FITSRC"; then
+	printf '  [OK]   %s 含 config@cp03-c1\n' "${FITSRC#"$TREE"/}"
+else
+	printf '  [FAIL] %s 不含 config@cp03-c1（overlay/scripts/mkits.sh 的 -c 没生效？）\n' "${FITSRC#"$TREE"/}"
+	FAIL=1
+fi
+
 if [ "$FAIL" -ne 0 ]; then
 	die "校验未通过（见上面的 [FAIL]）"
 fi

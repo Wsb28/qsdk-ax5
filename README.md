@@ -46,7 +46,9 @@
   既不套 `target/linux/*/patches-*`，也不复制 `target/linux/*/files/` —— 板级资产与内核改动必须落在这棵树里。
 - 设备树：`qca/src/linux-5.4/arch/arm64/boot/dts/qcom/`（板级内容，32 位共用）
   + `qca/src/linux-5.4/arch/arm/boot/dts/`（32 位跳板，以及 dtb 列表登记）。
-- 镜像配方：`target/linux/ipq60xx/image/Makefile` 与 `ubinize-ipq60xx_32.cfg`。
+- 镜像配方：`target/linux/ipq60xx/image/Makefile` 与 `ubinize-ipq60xx_32.cfg`；另覆盖了 `scripts/mkits.sh`，
+  让 `-c "config@cp03-c1"` 生效——基线把 `-c` 弃用、FIT 里只剩 `config@1`，而 AX5 的 U-Boot 按板名挑
+  `/configurations` 节点，挑不到会报 `Config not available` 停在命令行。
 - feeds：`feeds.conf` 为 `src-link` 形式，指向本地 `../qca/feeds/*`，**必须整棵 QSDK 树一起克隆**，不能只取子目录。
 
 ---

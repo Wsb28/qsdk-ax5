@@ -18,7 +18,8 @@
 
 - [ ] `.config` 中 `CONFIG_TARGET_ipq60xx_ipq60xx_32=y`（32 位目标）
 - [ ] 产出 `*-squashfs-factory.ubi`（`file` 判为 `UBI image, version 1`）
-- [ ] 不死 U-Boot 网页刷入后可启动，串口可进控制台
+- [ ] `verify-kernel-config.sh` 的「FIT 配置节点名」为 `[OK]`（`fit-*-nand.itb` 含 `config@cp03-c1`）
+- [ ] 不死 U-Boot 网页刷入后可启动，串口可进控制台；串口日志里**不出现** `Config not available`
 - [ ] LuCI 可访问；WAN 口 DHCP 拿到地址；1WAN + 3LAN 口序正确
 - [ ] LuCI 内刷 `*-sysupgrade.bin` 成功，配置保留
 - [ ] 开机剩余内存 ≥ 100MB（无无线过渡件应显著高于带无线）

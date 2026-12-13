@@ -125,3 +125,45 @@
 - 修法：改按 `-f`（存在性）判定，并用 `bash "$SELF_DIR/patch-vendor-tree.sh"` 显式解释执行；
   另在工作流里加 `chmod +x scripts/*.sh 2>/dev/null || true` 兜底。
   凡是仓内脚本互相调用，一律别依赖可执行位。
+
+## 七、阶段一刷机后的启动卡点（2026-12-13，真机串口）
+
+`factory.ubi` 刷进去了、UBI 卷也挂上了，但 U-Boot 不进内核、掉回命令行。
+
+**现象**
+
+- `ubi0: attached mtd1 … user volume: 3`——kernel / ubi_rootfs / rootfs_data 三卷都在，卷名也对；
+- `Read 0 bytes from volume kernel to 44000000`，紧接 `No size specified -> Using max size (3936256)`；
+- `Config not available`，随后回到 `IPQ6018#`。
+
+**别被 `Read 0 bytes` 骗了：它不是「读到 0 字节」**
+
+- U-Boot 的 `ubi read` **先按请求长度回显**一句 `Read %lld bytes from volume %s to %lx`，没给长度就回显 0；
+  真正的长度由随后那句 `No size specified -> Using max size (%lld)` 给出（`common/cmd_ubi.c` 的
+  `ubi_volume_read`，参数是 `vol->used_bytes`）。所以本机 `kernel` 卷有 **3936256** 字节，
+  **卷里有内容**，「kernel 卷是空的」这个方向从一开始就排除了。
+- 手动 `ubi read 0x44000000 kernel` 报 `Volume kernel not found!` 是**操作顺序**造成的：前一步
+  `ubi part rootfs` 已经把 UBI 卸掉了（本机分区名是 `fs`，不是 `rootfs`；正确是 `ubi part fs`），
+  卸下之后再找卷必然找不到。这不是卷的问题。
+
+**根因：FIT 的 configuration 节点名**
+
+- 真卡点是 `Config not available`：U-Boot（高通那套 `config_select`）按**板名**去挑 FIT 的
+  `/configurations` 节点，挑不到就打印这句并停住（不是 `default` 回退那条路径）。
+- 基线自带 `scripts/mkits.sh` 把 `-c` 解析进 `CONFIGDEF` 后**从未使用**（`c ) CONFIGDEF=$OPTARG;;`
+  之后没有任何引用），于是 `include/image.mk` 里
+  `-c $(if $(DEVICE_DTS_CONFIG),…,"config@1")` 传的配置名**全部落空**，FIT 里只剩 `config@1`。
+- 修法：本仓 overlay 覆盖一份 `scripts/mkits.sh`，在 for 循环里补一行
+  `[ -n "$CONFIGDEF" ] && CONFIG_ID="${CONFIGDEF#config@}"`（与参考工程 `xmb505/ax5-32bit-wrt`
+  的同名补丁一致）。这样 `-c "config@cp03-c1"` 生效，镜像里出现
+  `/configurations/config@cp03-c1` 且 `default` 指向它。
+- 判据：`grep -a 'config@cp03-c1' <build_dir>/…/fit-ax5-nand.itb` 命中；
+  `verify-kernel-config.sh` 已加「FIT 配置节点名」一项自动校验（`itb` 优先，无则看 `its`；
+  两者都没到就 `[skip]`）。
+
+**还差一步真机确认**
+
+- 目标是 `cp03-c1`——这是沿用参考工程的值，**尚未在真机上验证过**。若重刷后仍报
+  `Config not available`，就把**原厂能用固件**的配置节点名对齐：刷回原固件后，在它的 U-Boot 命令行里
+  `ubi part fs` → `ubi read 0x44000000 kernel` → `fdt print /configurations`，把输出的配置节点名发回来，
+  改 `overlay/target/linux/ipq60xx/image/Makefile` 里的 `-c` 一处字符串即可。
