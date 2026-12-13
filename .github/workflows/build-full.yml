@@ -205,6 +205,25 @@ jobs:
           [ "$SKIP_DL" = "true" ] && args+=(--no-download)
           bash ./scripts/build.sh "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/build.log"
 
+      - name: 校验配置目标（必须 32 位 ipq60xx_32）
+        if: always()
+        env:
+          QS: ${{ steps.disk.outputs.qs_root }}
+        run: |
+          if [ -f "$QS/.config" ]; then
+            echo "--- .config 中的目标相关符号 ---"
+            grep -E 'CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE)|CONFIG_TARGET_ipq60xx(_generic|_ipq60xx_32)?=' "$QS/.config" || true
+            st="$(grep -oP 'CONFIG_TARGET_SUBTARGET="\K[^"]+' "$QS/.config" 2>/dev/null | head -1)"
+            echo "Selected subtarget: $st"
+            if [ "$st" != "ipq60xx_32" ]; then
+              echo "::error::子目标不是 ipq60xx_32（实际='$st'）—— QSDK 空 defconfig 会默认选 64 位 generic，请检查 configs/seed-targets.config 是否生效"
+              exit 1
+            fi
+            echo "目标校验通过：ipq60xx_32（32 位）"
+          else
+            echo "未生成 .config（构建未走到配置阶段）"
+          fi
+
       - name: 收集产物
         if: success()
         env:

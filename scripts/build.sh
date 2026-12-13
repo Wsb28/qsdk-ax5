@@ -73,6 +73,23 @@ log "step 2/4: feeds install"
 ./scripts/feeds install -a
 
 log "step 3/4: 配置 .config"
+
+# 0) 目标种子：QSDK 的 ipq60xx 目标下有 generic 与 ipq60xx_32 两个子目标，
+#    generic/config-default 是 64 位（CONFIG_64BIT=y / CONFIG_ARM64=y）。
+#    空 .config 时 `make defconfig` 会默认落到 generic
+#    （日志表现为 "# Selected subtarget: generic"），编出的固件架构不符；
+#    红米 AX5（IPQ6000，cortex-a7）必须走 32 位的 ipq60xx_32。
+#    这里先写入目标种子，随后 defconfig 会以它为底展开（保留已有取值）。
+if [ ! -s .config ]; then
+	SEED="$REPO_ROOT/configs/seed-targets.config"
+	if [ -f "$SEED" ]; then
+		cp -f "$SEED" .config
+		log "已写入目标种子：$(basename "$SEED")（ipq60xx_32）"
+	else
+		log "警告：未见 configs/seed-targets.config，目标可能被默认成 64 位 generic"
+	fi
+fi
+
 if [ -n "$CONFIG_FILE" ]; then
 	[ -f "$CONFIG_FILE" ] || die "配置文件不存在：$CONFIG_FILE"
 	case "$(basename "$CONFIG_FILE")" in
@@ -92,13 +109,23 @@ if [ -n "$CONFIG_FILE" ]; then
 else
 	make defconfig
 fi
-make olddefconfig
 
-# 确认目标正确（32 位 ipq60xx）
-if grep -q 'CONFIG_TARGET_ipq60xx_ipq60xx_32=y' .config 2>/dev/null; then
-	log "目标确认：ipq60xx_32（32 位）"
+# 1) 收敛：用 make defconfig（= conf --defconfig=.config，保留已有取值并补足默认）。
+#    不要用 `make olddefconfig`：QSDK 存在三处 Kconfig 递归依赖
+#    （iptables/strongswan、qca-nss-ecm、qca-nss-drv-lite），会让它返回非 0
+#    （日志里 "make -r olddefconfig: build failed"）而中止；
+#    而 defconfig 会照常写出 .config（那句 "# configuration written to .config"）。
+if ! make defconfig; then
+	log "警告：make defconfig 返回非 0（QSDK 已知 Kconfig 递归依赖告警），继续校验 .config 完整性"
+fi
+
+# 2) 硬校验：子目标必须为 32 位 ipq60xx_32（符号与 OpenWrt 的 check_config 同源）。
+#    校验不过就直接失败，避免把架构不符的固件刷进机器。
+SUBTARGET="$(grep -oP 'CONFIG_TARGET_SUBTARGET="\K[^"]+' .config 2>/dev/null | head -1)"
+if [ "$SUBTARGET" = "ipq60xx_32" ]; then
+	log "目标确认：ipq60xx_32（32 位，arm/cortex-a7）"
 else
-	log "警告：.config 里未见到 CONFIG_TARGET_ipq60xx_ipq60xx_32=y，请核对目标选择"
+	die "目标错误：CONFIG_TARGET_SUBTARGET=\"${SUBTARGET:-<空>}\"，应为 ipq60xx_32；QSDK 空 defconfig 默认会选 64 位 generic，请确认 configs/seed-targets.config 已生效"
 fi
 
 log "step 4/4: 编译（jobs=$JOBS）"

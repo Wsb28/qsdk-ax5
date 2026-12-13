@@ -1,0 +1,44 @@
+# configs/diffconfig-stage1
+#
+# 阶段一：无无线过渡件。
+#
+# 目的：先编出「能启动、能有线联网、能上进 LuCI」的固件，把
+#       「内核 / 分区 / 刷写」与「无线固件与校准（ath11k + board-2.bin）」
+#       两个变量分开验证。无线相关一律留到阶段二。
+#
+# 用法：./scripts/build.sh --tree <QS源码树> --stage 1
+#       build.sh 会先落定 32 位目标（configs/seed-targets.config），
+#       再以 defconfig 为底合并本差量。
+
+# --- 目标（与 seed 一致，双保险；QSDK 空 defconfig 会默认选 64 位 generic）---
+CONFIG_TARGET_ipq60xx=y
+# CONFIG_TARGET_ipq60xx_generic is not set
+CONFIG_TARGET_ipq60xx_ipq60xx_32=y
+CONFIG_TARGET_ipq60xx_ipq60xx_32_Default=y
+
+# --- rootfs 形态：NAND + UBI ---
+CONFIG_TARGET_ROOTFS_SQUASHFS=y
+CONFIG_TARGET_ROOTFS_UBIFS=y
+CONFIG_TARGET_UBIFS_COMPRESSION_ZLIB=y
+CONFIG_TARGET_ROOTFS_UBIFS_FREE_SPACE_FIXUP=y
+
+# --- 管理面：LuCI（Default 只给基础包集，不含 LuCI，需显式开）---
+CONFIG_PACKAGE_luci=y
+CONFIG_PACKAGE_luci-base=y
+CONFIG_PACKAGE_luci-mod-admin-full=y
+CONFIG_PACKAGE_luci-mod-network=y
+CONFIG_PACKAGE_luci-mod-status=y
+CONFIG_PACKAGE_luci-mod-system=y
+CONFIG_PACKAGE_luci-app-firewall=y
+CONFIG_PACKAGE_luci-app-opkg=y
+CONFIG_PACKAGE_luci-proto-ipv6=y
+CONFIG_PACKAGE_luci-proto-ppp=y
+CONFIG_PACKAGE_luci-theme-bootstrap=y
+CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+
+# --- 阶段一不引入无线：ath11k / qca-wifi 私有栈一律不开 ---
+# CONFIG_PACKAGE_kmod-ath11k is not set
+# CONFIG_PACKAGE_kmod-ath12k is not set
+# CONFIG_PACKAGE_kmod-qca-wifi-unified-profile is not set
+# CONFIG_PACKAGE_kmod-qca-wifi-lowmem-profile is not set
+# CONFIG_PACKAGE_kmod-qca-wifi-flash_16mb-profile is not set

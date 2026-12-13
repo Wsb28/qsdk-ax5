@@ -89,6 +89,8 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
 ./scripts/apply-overlays.sh --tree ../qsdk
 
 # 4. 构建（阶段 1 先生成无无线过渡件）
+#    build.sh 会先把子目标落定为 32 位 ipq60xx_32（configs/seed-targets.config），
+#    再以 defconfig 为底合并 configs/diffconfig-stage1；子目标不对会直接失败。
 ./scripts/build.sh --tree ../qsdk --stage 1
 
 # 5. 收集产物

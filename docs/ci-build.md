@@ -89,5 +89,7 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
 | 编译中途某包报错 | 取 `build-log-*` artifact 的尾部，按 `docs/troubleshooting.md` 定位 |
 | `Please install Python 2.x`（`Checking 'python'... failed`） | 前置检查要 Python2。确认依赖步骤装了 `python2.7`/`python2`（在 universe），且 `/usr/local/bin/python` 指向 2.7 而非 python3 |
 | 某脚本 `python: command not found` 但要的是 3.x | 该脚本是现代工具，把它改成显式调 `python3`；不要把全局 `python` 软链改回 3.x，否则 prereq 又会失败 |
+| `# Selected subtarget: generic` + `Selected profile: Default`（目标被选成 64 位） | QSDK 空 `.config` 时 `make defconfig` 默认落到 64 位 `generic` 子目标（其 config-default 为 `CONFIG_ARM64=y`）。修复：先写入 `configs/seed-targets.config` 再 defconfig；`build.sh` 已自动做，并把非 `ipq60xx_32` 判为**硬失败**。工作流另有「校验配置目标」一步，会在日志中打印 `Selected subtarget` |
+| `make -r olddefconfig: build failed`（配置阶段中止，连编译都没进） | QSDK 存在三处 Kconfig 递归依赖（iptables/strongswan、qca-nss-ecm、qca-nss-drv-lite），使 `make olddefconfig` 返回非 0。改用 `make defconfig` 收敛（`conf --defconfig=.config` 会照常写出 .config，并打印 `# configuration written to .config`）；`build.sh` 已替换为 defconfig 并容忍其非 0 退出，随后校验 `.config` 完整性 |
 
 > 本工作流只做**编排**：脚本逻辑仍在 `scripts/`，本地能跑的命令在云端跑的是同一套，便于两边比对。

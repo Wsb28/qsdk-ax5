@@ -11,14 +11,19 @@
 
 **优先用 `diffconfig`**：它只记录与基线的差异，基线漂移时冲突面最小。
 
-## 规划中的配置
+## 已提供的配置
 
-- `diffconfig-stage1`：**无无线过渡件**。关闭 ath11k / mac80211 / Q6 / NSS 无线相关包，保留有线与 LuCI 基础。
-- `diffconfig-stage2`：在 stage1 基础上打开 ath11k、IPQ6018 固件、`board-2.bin`，并施加 256MB 内存档位。
-- `diffconfig-stage3`：在 stage2 基础上接入 NSS 硬件加速与 CPU 调频。
+| 文件 | 作用 | 用在哪个阶段 |
+| --- | --- | --- |
+| `seed-targets.config` | **目标种子**：把子目标落定为 32 位 `ipq60xx_32`。`build.sh` 在 `.config` 为空时自动写入，随后 `make defconfig` 会保留该选择 | 全部阶段（前置） |
+| `diffconfig-stage1` | 无无线过渡件：32 位目标 + NAND/UBI + LuCI，并明确不开 ath11k / qca-wifi | 阶段一 |
+| `diffconfig-stage2`（待补） | 在 stage1 基础上打开 ath11k、IPQ6018 固件与 `board-2.bin`，并施加内存档位 | 阶段二 |
+| `diffconfig-stage3`（待补） | 在 stage2 基础上接入 NSS 硬件加速与 CPU 调频 | 阶段三 |
+
+**必须先落定目标**：QSDK 的 `ipq60xx` 目标下有 `generic`（64 位，`CONFIG_ARM64=y`）与 `ipq60xx_32`（32 位，`cortex-a7`）两个子目标；空 `.config` 时 `make defconfig` 会默认落到 `generic`，编出的内核与固件架构不符。`seed-targets.config` 就是为这件事存在的。
 
 ## 注意
 
-- QSDK 的 IPQ 目标是 **32 位**（`ipq60xx_32`，`ARCH=arm`、`cortex-a7`），导出配置前先确认 `.config` 里 `CONFIG_TARGET_..._32=y`。
+- QSDK 的 IPQ 目标是 **32 位**（`ipq60xx_32`，`ARCH=arm`、`cortex-a7`）。配置完成后 `build.sh` 会用 `CONFIG_TARGET_SUBTARGET="..."` 做硬校验，非 `ipq60xx_32` 直接失败。
 - 配置里不要混入本机路径（`CONFIG_TARGET_ROOTFS_...` 之类的绝对路径），否则他人拉取后无法复现。
-- 首次编译尚未跑通前，本目录为空占位，勿提交不完整的 `.config`。
+- 阶段二、三的差量，在首次编译跑通后再用源码树里的 `scripts/diffconfig.sh` 导出，避免提交未经构建验证的 `.config`。
