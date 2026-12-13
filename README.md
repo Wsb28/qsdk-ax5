@@ -40,8 +40,11 @@
 关键路径（QSDK 树内）：
 
 - 目标目录：`target/linux/ipq60xx/`，32 位子目标 `ipq60xx_32/`（`ARCH=arm`、`CPU_TYPE=cortex-a7`）；
-  32 位内核配置在 `ipq60xx_32/config-default`（ARM 平台族、CPU、浮点，以及 QSDK 私有补丁引入的符号都由它落定；
-  内核 `syncconfig` 缺一个符号就 `(NEW) aborted!`，且**只报第一个**，所以要补齐——全量清单见 `scripts/verify-kernel-config.sh`）。
+  32 位内核配置在 `ipq60xx_32/config-default`：**只**补「arm 侧才可见、上游通用/目标配置里都没有值」
+  的符号（ARM 平台族、CPU、浮点，以及 QSDK 私有补丁引入的符号）；**上游已有的符号一律不写**。
+  内核 `syncconfig` 碰到「可见但无值」的符号就 `(NEW) aborted!`，且**只报第一个**；本仓为此在
+  内核配置阶段注入了一步 `olddefconfig` 自动落定（见 `scripts/patch-kernel-config-stage.sh`），
+  兜底清单由 `scripts/verify-kernel-config.sh` 以集合差列出。
 - 内核源码：仓内 `qca/src/linux-5.4/`，是**外部内核树**。OpenWrt 只把它软链进 `build_dir`，
   既不套 `target/linux/*/patches-*`，也不复制 `target/linux/*/files/` —— 板级资产与内核改动必须落在这棵树里。
 - 设备树：`qca/src/linux-5.4/arch/arm64/boot/dts/qcom/`（板级内容，32 位共用）
@@ -75,7 +78,7 @@ qsdk-ax5/
 ├── files/                    板级校准、无线固件、init 脚本（二进制不入库，见其中 README）
 ├── overlay/                  对基线的覆盖文件（DTS、镜像配方），由 apply-overlays.sh 铺进源码树
 ├── patches/                  对基线的补丁（按主题编号）
-└── scripts/                  拉基线、铺 overlay、构建、收产物
+└── scripts/                  拉基线、铺 overlay（含设备树登记、内核 NEW 符号自动落定）、构建、收产物
 ```
 
 ---
@@ -93,6 +96,8 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
 ./scripts/fetch-base.sh --variant primary --dest ../qsdk
 
 # 3. 铺入本仓 overlay（DTS / 镜像配方）
+#    收尾会自动做两件事：把 ipq6018-ax5.dtb 登记进内核树的 dts/Makefile；
+#    给内核配置阶段插入「NEW 符号自动落定」，避免 QSDK 私有符号让 syncconfig 打地鼠。
 ./scripts/apply-overlays.sh --tree ../qsdk
 
 # 4. 构建（阶段 1 先生成无无线过渡件）

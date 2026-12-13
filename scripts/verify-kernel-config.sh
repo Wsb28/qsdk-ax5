@@ -62,27 +62,52 @@ fi
 FAIL=0
 
 # --- 诊断：一次列全内核 Kconfig 里「未在 .config 中落定」的 NEW 符号 ---
-# 内核 syncconfig 遇到 NEW 会立刻 "(NEW) aborted!"，且只暴露第一个；
-# 这里用 conf --listnewconfig 拿完整清单：凡列出的符号都要补进
-# target/linux/ipq60xx/ipq60xx_32/config-default（写法见该文件尾部注释）。
+# 内核 syncconfig 遇到 NEW 会立刻 "(NEW) aborted!"，且只暴露第一个，容易打地鼠。
+# 这里不解析某个子命令的输出格式（格式随版本变、也易漏），改用「集合差」：
+#   复制 .config 到临时文件 → 用 KCONFIG_CONFIG 指向它跑 conf --olddefconfig
+#   → 它把所有 NEW 符号按默认值写进临时文件 → 与原 .config 做符号集合差，
+#   差出来的就是「未落定」全集。全程不动真正的 .config。
+# 正常构建在 Kernel/Configure 里已由 scripts/patch-kernel-config-stage.sh 注入
+# 一步同样的 olddefconfig，所以这里理应为空；非空即说明注入没生效。
 CONF_BIN=""
 for c in "$KD/scripts/kconfig/conf" "$TREE"/qca/src/linux-*/scripts/kconfig/conf; do
 	[ -x "$c" ] || continue
 	CONF_BIN="$c"
 	break
 done
+
+syms_of() {
+	awk '
+		/^# CONFIG_[A-Za-z0-9_]+ is not set/ { sub(/^# /,""); sub(/ is not set.*/,""); print; next }
+		/^CONFIG_[A-Za-z0-9_]+=/            { sub(/=.*/,""); print }
+	' "$1" | LC_ALL=C sort -u
+}
+
 echo "== 内核符号落定检查（NEW） =="
 if [ -n "$CONF_BIN" ]; then
-	NEW_LIST="$( ( cd "$KD" && ARCH="${KERNEL_ARCH:-arm}" "$CONF_BIN" --listnewconfig Kconfig ) 2>/dev/null | grep -E '^CONFIG_[A-Za-z0-9_]+$' || true )"
+	TMPCONF="$(mktemp)"
+	cp -f "$KD/.config" "$TMPCONF"
+	( cd "$KD" && KCONFIG_CONFIG="$TMPCONF" ARCH="${KERNEL_ARCH:-arm}" "$CONF_BIN" --olddefconfig Kconfig ) >/dev/null 2>&1 || true
+	NEW_LIST="$(comm -13 <(syms_of "$KD/.config") <(syms_of "$TMPCONF") || true)"
+	rm -f "$TMPCONF"
 	if [ -n "$NEW_LIST" ]; then
-		printf '  [FAIL] 仍有 %s 个符号未落定（内核 syncconfig 会以 (NEW) 中止）\n' "$(printf '%s\n' "$NEW_LIST" | grep -c .)"
+		printf '  [FAIL] 仍有 %s 个符号未落定（内核 syncconfig 会以 (NEW) 中止）\n' "$(printf '%s\n' "$NEW_LIST" | grep -c . || true)"
 		printf '%s\n' "$NEW_LIST" | sed 's/^/         /'
+		printf '         处理：确认 scripts/patch-kernel-config-stage.sh 已注入，或把上面符号补进 config-default\n'
 		FAIL=1
 	else
 		printf '  [OK]   内核符号已全部落定（无 NEW）\n'
 	fi
 else
 	printf '  [skip] 未找到 scripts/kconfig/conf，跳过 NEW 检查\n'
+fi
+
+echo "== 内核配置阶段注入（NEW 符号自动落定） =="
+if grep -qF '[qsdk-ax5] 内核 NEW 符号自动落定' "$TREE/include/kernel-defaults.mk" 2>/dev/null; then
+	printf '  [OK]   include/kernel-defaults.mk 已含 NEW 符号自动落定\n'
+else
+	printf '  [FAIL] include/kernel-defaults.mk 未含 NEW 符号自动落定（跑 scripts/patch-kernel-config-stage.sh）\n'
+	FAIL=1
 fi
 
 check_on() {
@@ -109,14 +134,16 @@ check_on AEABI               "EABI"
 check_on MMU                 "MMU"
 
 echo "== 32 位串口 console（ttyMSM0，BLSP1 UART3 / qcom,msm-uartdm） =="
-check_on ARCH_QCOM           "SERIAL_MSM 的硬依赖"
+# 这些符号由 target/linux/ipq60xx/config-5.4 与 generic/config-5.4 提供，本仓不重复写。
+# 注意：不要校验 CONFIG_VT —— 通用配置是 # CONFIG_VT is not set，串口 console 并不需要
+# VT，把它打开反而会展开 VT 子菜单、引出 CONSOLE_TRANSLATIONS 这个 (NEW) 符号。
+check_on ARCH_QCOM           "SERIAL_MSM 的硬依赖（目标配置提供）"
 check_on SERIAL_MSM          "UARTDM 驱动，匹配 qcom,msm-uartdm，注册 ttyMSM"
 check_on SERIAL_MSM_CONSOLE  "console=ttyMSM0 生效，连带 earlycon"
 check_on SERIAL_CORE         "串口核心层"
 check_on SERIAL_CORE_CONSOLE "串口 console 支撑"
-check_on TTY                 "TTY 层"
-check_on VT                  "虚拟终端（console 归属）"
-check_on VT_CONSOLE          "VT console 支撑"
+check_on SERIAL_EARLYCON     "earlycon 支撑"
+check_on TTY                 "TTY 层（通用配置提供）"
 
 echo "== 设备树登记 =="
 MK=""

@@ -174,7 +174,7 @@ jobs:
           restore-keys: |
             qsdk-dl-${{ inputs.variant }}-
 
-      - name: 铺入 overlay（含内核树设备树登记）
+      - name: 铺入 overlay（含设备树登记 + 内核 NEW 符号自动落定）
         env:
           QS: ${{ steps.disk.outputs.qs_root }}
         run: |
@@ -197,8 +197,11 @@ jobs:
             overlay/scripts/mkits.sh \
             overlay/qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts \
             overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts \
-            overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi
+            overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi \
+            scripts/patch-kernel-config-stage.sh
           grep -n "ipq6018-ax5.dtb" "$QS"/qca/src/linux-*/arch/arm/boot/dts/Makefile || echo "::warning::内核树 Makefile 里没登记 ipq6018-ax5.dtb"
+          grep -nF '[qsdk-ax5] 内核 NEW 符号自动落定' "$QS"/include/kernel-defaults.mk \
+            || { echo "::error::内核配置阶段未注入 NEW 符号自动落定（$QS/include/kernel-defaults.mk 无标记）——QSDK 私有符号会让 syncconfig 以 (NEW) 中止"; exit 1; }
 
       - name: 构建（输出同时落盘）
         id: build

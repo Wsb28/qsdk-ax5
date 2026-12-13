@@ -50,7 +50,7 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
 
 ```
 检出本仓 → 环境信息 → 扩展磁盘 → 装依赖 → 拉基线(固定 commit) → 恢复 dl 缓存
-→ 铺 overlay（rsync + 内核树 dtb 登记） → 记录基线指纹 → 构建(tee 落盘)
+→ 铺 overlay（rsync + 内核树 dtb 登记 + 内核 NEW 符号自动落定）→ 记录基线指纹 → 构建(tee 落盘)
 → 校验配置目标 + 校验内核配置与设备树 → 收产物 → 上传产物 / 上传日志
 ```
 
@@ -64,8 +64,16 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
   `*.sh` 按目标树内存在性补 `+x`（`include/image.mk` 会直接执行 `scripts/mkits.sh`，权限不对会在
   镜像阶段报 `Error 126`）。登记调用**不依赖可执行位**（按存在性判定 +
   `bash` 显式解释执行），避免网页上传丢了 mode 位时被静默跳过。
+- **内核 NEW 符号自动落定**：铺 overlay 的最后一步会调用
+  `scripts/patch-kernel-config-stage.sh`，往内核树的 `include/kernel-defaults.mk` 里
+  `Kernel/Configure/Default` 的 vermagic 行前**定点、幂等**插一句 `olddefconfig`
+  （失败再退 `yes "" | oldconfig`），使内核 `syncconfig` 遇到未落定符号时按 Kconfig
+  默认值自动补齐，不再 `(NEW) aborted!`。它是**注入构建系统**而非猜配置值，
+  比一个符号一个符号地补更稳；日志会打印 `[qsdk-ax5] 内核配置：自动落定未定义（NEW）符号`。
+  排查期可加 `--skip-config-stage` 跳过（例如本地手动跑 `make menuconfig` 时）。
 - **校验内核配置** 用 `scripts/verify-kernel-config.sh`：核对内核 `.config` 里
-  `ARCH_MULTIPLATFORM`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON` 都已落定、设备树已进树并登记。
+  `ARCH_MULTIPLATFORM`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON` 都已落定、设备树已进树并登记、
+  自动落定确已注入，并用「集合差」列出所有仍未落定的 (NEW) 符号。
   该步 `if: always()`；构建在很早阶段就失败时会打印「跳过」而不误报。
 - **构建**用 `scripts/build.sh`，顺序 `feeds update/install → 写目标种子 → defconfig → 合并差量（自带 awk 实现，不调用树内 merge_config.sh）→ defconfig 收敛 → 目标硬校验 → download → make`；输出经 `tee` 落到 `build.log`。
 - 依赖列表按 Ubuntu 22.04 的 OpenWrt 编译依赖补齐（含常被漏的 `bc`、`cpio`、
@@ -106,5 +114,6 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
 | `ARMv4 based platforms (FA526) (ARCH_MULTI_V4) [N/y/?] (NEW) aborted!`，`syncconfig` / `include/config/auto.conf.cmd` 报错（2026-12-13 CI 实测） | 切到 `ARCH=arm` 后，`ARCH_MULTIPLATFORM`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON` 这些「只在 arm 侧可见」的符号在通用配置（`target/linux/generic/config-5.4`）与目标配置里都没有值，`conf --syncconfig` 便逐条交互式提问，CI 里 stdin 不可交互 ⇒ aborted。修法：写进子目标 `target/linux/ipq60xx/ipq60xx_32/config-default`（随 overlay 铺入，本仓已补 263 行）。注意往 `configs/diffconfig-*`（OpenWrt 顶层 `.config`）里塞内核符号**不生效** |
 | 镜像阶段取不到 `ipq6018-ax5.dtb` / 只出别的板子镜像 | 设备树落点错了：本基线的内核是**外部内核树**，OpenWrt 不复制 `target/linux/ipq60xx/files/`、也不套 `patches-5.4/`；且 32 位 `DTS_DIR` 是 `arch/arm/boot/dts`，dtb 必须在内核 `dtb-y` 列表里。修法：DTS 放 `overlay/qca/src/linux-5.4/arch/...`，并用 `scripts/patch-vendor-tree.sh` 登记 `ipq6018-ax5.dtb` |
 | 镜像阶段 `scripts/mkits.sh: Permission denied` → `Error 126`（2026-12-13 CI 实测） | `include/image.mk` 以 `$(TOPDIR)/scripts/mkits.sh` 路径**直接执行**它，该文件在 GitHub 上丢了 `+x`，而工作流只 `chmod +x scripts/*.sh` 管不到 overlay。修法：`apply-overlays.sh` 铺入后按目标树内存在性给 overlay 下所有 `*.sh` 补 `+x`（日志打印 `补执行位：scripts/mkits.sh`），工作流与 `build.sh` 各再兜一次 |
+| 内核 `syncconfig` 又 `(NEW) aborted!`，且补了一个符号下次冒新的（2026-12-14 CI 实测） | 逐符号补等于打地鼠，新冒出的符号常是被**改动的上游取值**展开菜单带出来的（如把上游 `# CONFIG_VT is not set` 改成 `=y` 后即多出 `CONSOLE_TRANSLATIONS`，见 `docs/troubleshooting.md` 第十节）。修法：①**别再写上游已有符号**，`config-default` 只留 arm 侧才有值的平台族与 QSDK 私有符号；②`apply-overlays.sh` 末尾调 `scripts/patch-kernel-config-stage.sh`，往内核树 `include/kernel-defaults.mk` 的 `Kernel/Configure/Default` 注入 `olddefconfig`，由内核按 Kconfig 默认自行落定 |
 
 > 本工作流只做**编排**：脚本逻辑仍在 `scripts/`，本地能跑的命令在云端跑的是同一套，便于两边比对。

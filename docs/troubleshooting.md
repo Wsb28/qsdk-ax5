@@ -210,7 +210,7 @@
 **注**：即便用 `git push`（本地已 `chmod +x`），git 会把 755 记成 mode `100755`、检出即带 `+x`；
 但网页上传 / 拖拽会丢，所以流程兜底不能省。
 
-## 九、第四次真机串口：进内核后完全静默（2026-12-14，ttyMSM0 驱动缺失）
+## 九、第四次真机串口：进内核后静默 —— 原判「串口驱动没编」已更正（2026-12-14）
 
 第三次云编译通过、产物收窄为仅 AX5 后，`factory.ubi` 刷机启动，U-Boot 这一侧**全部成功**，
 问题第一次落到「跳进内核之后」。
@@ -218,52 +218,85 @@
 **现象（串口）**
 
 - UBI 正常：`attached mtd1`、72 MiB、3 个用户卷；从 `kernel` 卷读出 **3936256 字节**。
-- FIT 正常：`Using 'config@cp03-c1' configuration`，kernel@1 + fdt@cp03-c1（**ipq6018-ax5.dtb**，
-  56758 字节）crc32/sha1 校验 OK；解压 OK、设备树装载 OK。
+- FIT 正常：`Using 'config@cp03-c1' configuration`，kernel@1 + fdt@cp03-c1（**ipq6018-ax5.dtb**）
+  crc32/sha1 校验 OK；解压 OK、设备树装载 OK。
 - 打完 `Starting kernel ...` 之后**再无任何字符**，串口静默。
 
 **先排除两个误判**
 
-- 上一轮怀疑的 `Read 0 bytes from volume kernel` **不是读到空**：那是 U-Boot `ubi read` 在未给长度时
-  的前置回显，真正长度看紧随的 `Using max size (3936256)`；卷有内容。
+- `Read 0 bytes from volume kernel` **不是读到空**：那是 U-Boot `ubi read` 未给长度时的前置回显，
+  真正长度看紧随的 `Using max size (3936256)`；卷有内容。
 - `Config not available` 已随 `config@cp03-c1` 修复消失，本轮 FIT 配置选择成功。
 
-**根因：32 位内核配置里一个串口驱动都没开**
+**原判（已更正）**
 
-- 设备树 `chosen` 写的是 `console=ttyMSM0,115200n8`、`stdout-path="serial0:115200n8"`，
-  串口硬件是 **BLSP1 UART3**，`compatible = qcom,msm-uartdm`。
-- 但 32 位 `ipq60xx_32/config-default`（照抄厂商配置）里没有任何串口驱动符号：
-  没有 `SERIAL_MSM`、`SERIAL_CORE`，反而显式 `# CONFIG_SERIAL_QCOM_GENI is not set`，
-  也没有 `TTY`/`VT`。UARTDM 对应的是老的 **msm_serial**，不是 GENI。
-- 没有驱动 ⇒ `ttyMSM0` 注册不出来 ⇒ `console=ttyMSM0` 找不到设备 ⇒ 内核在正常运行，
-  但日志一个字都出不到这个串口。属「console 没挂上」而非「内核崩了」。
+- 当时怀疑「32 位配置里一个串口驱动都没开」，据此在 `ipq60xx_32/config-default` 补了
+  `ARCH_QCOM`/`SERIAL_MSM`/`SERIAL_MSM_CONSOLE`/`SERIAL_CORE(_CONSOLE)`/`SERIAL_EARLYCON`/
+  `TTY`/`VT`/`VT_CONSOLE`。
 
-**5.4 内核里的准确符号（已核对 Kconfig v5.4.213）**
+**更正（2026-12-14，逐项核对上游配置后）**
 
-- `CONFIG_SERIAL_MSM=y`：`drivers/tty/serial/msm_serial.c`，`depends on ARCH_QCOM`，
-  `select SERIAL_CORE`，匹配 `qcom,msm-uartdm`/`qcom,msm-uart`，注册名 `ttyMSM`。
-- `CONFIG_SERIAL_MSM_CONSOLE=y`：`depends on SERIAL_MSM=y`，`select SERIAL_CORE_CONSOLE`
-  和 `SERIAL_EARLYCON` —— 开它 `console=ttyMSM0` 才生效，并顺带 earlycon（解压后尽早有输出）。
-- 依赖前提：`CONFIG_ARCH_QCOM=y`（本文件原先没有该符号，需显式置 y）。
-- 另补 `SERIAL_CORE`/`SERIAL_CORE_CONSOLE`/`TTY`/`VT`/`VT_CONSOLE` 基本支撑。
-- **不要**加 `SERIAL_OF_PLATFORM`：那是 8250 端口 DT 枚举专用（`depends SERIAL_8250`），
-  msm_serial 自带 OF 匹配表。
+- 这批符号除 VT 外**全部与上游重复**，串口驱动本来就编进去了：
+  - `target/linux/ipq60xx/config-5.4` 已有 `ARCH_QCOM=y`、`SERIAL_MSM=y`、
+    `SERIAL_MSM_CONSOLE=y`、`SERIAL_CORE=y`、`SERIAL_CORE_CONSOLE=y`、`SERIAL_EARLYCON=y`；
+  - `target/linux/generic/config-5.4` 已有 `TTY=y`，并显式写上 `# CONFIG_VT is not set`。
+- 所以「console 没挂上」的旧结论不成立，`ttyMSM0` 本来就注册得出来。
+- 唯一实质改动是 `CONFIG_VT=y` + `CONFIG_VT_CONSOLE=y`：它把上游「VT 关闭」翻成打开，
+  在 `CONFIG_EXPERT=y` 之下展开 VT 子菜单、引出 `CONSOLE_TRANSLATIONS` 这个 (NEW) 符号，
+  直接导致**第五次云编译**在内核 syncconfig 处中止（见第十节）。
+- 已把整段补值从 `config-default` 删除，恢复 `# CONFIG_VT is not set`；
+  `verify-kernel-config.sh` 相应去掉 VT/VT_CONSOLE 这两项检查，保留串口驱动符号检查。
 
-**验证（本地，无需编译器）**
+**「启动后静默」的真正下一步（尚未定论）**
 
-- 用基线 `scripts/kconfig.pl` 按真实合并链 generic `config-5.4` → target `config-5.4`
-  → `ipq60xx_32/config-default` 实跑合并：最终配置中 `ARCH_QCOM`、`SERIAL_MSM`、
-  `SERIAL_MSM_CONSOLE`、`SERIAL_CORE(_CONSOLE)`、`SERIAL_EARLYCON`、`TTY`、`VT`、`VT_CONSOLE`
-  全部为 `=y`，且每个符号只有一行、未被上游 not set 压掉；`ARCH_MULTI_V7/CPU_V7/VFP/NEON` 仍为 y。
-- `verify-kernel-config.sh` 新增「32 位串口 console」一节，逐项核对上述符号，CI 可直接 FAIL 暴露回归。
+- 驱动与 console 都在，静默需另找原因，优先方向：
+  - 核对 DTB 里 `serial0` 指向的 UART 是否就是 U-Boot 控制台那一个（U-Boot 打的是
+    `serial@78B1000`）；`console=ttyMSM0` 取的是「第一个注册的 msm 端口」，顺序不对就出到别的口。
+  - 核对 32 位板级 DTS 的写法：`arch/arm/boot/dts/ipq6018-ax5.dts` 现在是
+    `#include <arm64/qcom/ipq6018-ax5.dts>` + `#include "ipq6018.dtsi"`，同时引入 arm 与
+    arm64 两套 `ipq6018.dtsi`，需确认生成的 DTB 里 UART/时钟节点正确。
+  - 对照那份「能正常使用的 QSDK 5.4 固件」：进系统 dump `/proc/device-tree`（或 `/sys/firmware/fdt`）
+    与 bootargs，比对 serial 节点、alias、时钟。
+
+## 十、第五次云编译复盘：内核 syncconfig 又 (NEW) aborted（2026-12-14，第五次 CI）
+
+**现象**
+
+- 校验段里「内核符号落定检查（NEW）」「ARM 平台族」「32 位串口 console」全 `[OK]`，
+  但构建 `exit code 2`；日志尾部为
+  `Enable character translations in console (CONSOLE_TRANSLATIONS) [Y/n/?] (NEW) aborted!` →
+  `make[7]: *** [scripts/kconfig/Makefile:73: syncconfig] Error 1` → … → `world Error 2`。
+
+**根因**
+
+- 第九节那次「串口补值」把 `CONFIG_VT=y`/`CONFIG_VT_CONSOLE=y` 加进了 config-default，
+  把通用配置里的 `# CONFIG_VT is not set` 翻成打开。`CONFIG_EXPERT=y` 时 VT 子菜单可见，
+  于是多出一个从未落定的 `CONSOLE_TRANSLATIONS`，syncconfig 一问即中止。
+
+**为什么「NEW 检查」报了假绿**
+
+- 旧实现用 `conf --listnewconfig` 的输出做格式匹配；**输出格式随版本 / 环境变化**，
+  且当时没有把 Kconfig 求值所需的 ARCH 等环境完整复现，等于没真正枚举到 NEW。
+- 已改为「集合差」：复制 `.config` 到临时文件 → `KCONFIG_CONFIG=<tmp> conf --olddefconfig`
+  把 NEW 按默认值补进临时文件 → 与原 `.config` 做符号集合差，差出来的就是全集。
+  不解析任何子命令的输出格式，也绝不动真正的 `.config`。
+
+**根因之外：为什么一直「一次一个」**
+
+- 目标内核的配置流程（`include/kernel-defaults.mk` 的 `Kernel/Configure/Default`）
+  合并完三份配置**不跑 oldconfig**，直接进 build 由 `conf --syncconfig` 复核；
+  而 QSDK 内核树带高通私有符号，天然比这三份配置多出若干项。
+- 对比：同一棵树的**工具链内核头**构建会跑 `yes '' | make oldconfig`，所以它从不在此翻车。
+
+**根治：给内核配置阶段补一步自动落定**
+
+- 新增 `scripts/patch-kernel-config-stage.sh`：在上述文件里以「计算 vermagic 的那一行」为锚点，
+  定点插入 `$(KERNEL_MAKE) olddefconfig`（失败回退 `yes "" | $(KERNEL_MAKE) oldconfig`），
+  位置在 `.config` 就位之后、vermagic 之前；幂等、锚点缺失即报错。
+- `apply-overlays.sh` 收尾自动调用它，并断言标记已写入；`build-full.yml` 记录指纹时再断言一次。
+- 从此 QSDK 再加私有符号也不会中止——新符号按 Kconfig 默认值补齐，已显式赋值的符号不受影响。
 
 **判据**
 
-- 云端：构建后校验新增 8 项串口/TTY 符号全 `[OK]`。
-- 真机：重刷后 `Starting kernel ...` 之下应出现内核解压缩与启动日志（`Booting Linux on physical CPU`、
-  `Serial: ... msm_serial`、`console [ttyMSM0] enabled`），不再静默。
-
-**仍未覆盖**
-
-- 串口一旦有输出，可能再暴露下一层卡点（根文件系统挂载、switch/EDMA probe 等），需据新日志继续。
-- 阶段二 ath11k 无线、`board-2.bin`、WCSS/Q6 节点、内存档位仍未做。
+- 云端：不再出现 `(NEW) aborted!`；校验段「内核符号落定检查（NEW）」与「内核配置阶段注入」均 `[OK]`。
+- 产物：应出现 `*squashfs-factory.ubi` 与 `vmlinux`/`fit-uImage.itb` 等。

@@ -16,7 +16,7 @@
 | 文件 | 作用 | 用在哪个阶段 |
 | --- | --- | --- |
 | `seed-targets.config` | **目标种子**：把子目标落定为 32 位 `ipq60xx_32`。`build.sh` 在 `.config` 为空时自动写入，随后 `make defconfig` 会保留该选择 | 全部阶段（前置） |
-| `../overlay/target/linux/ipq60xx/ipq60xx_32/config-default` | **内核侧配置**（子目标 `config-default`，随 overlay 铺入）：落定只在 `ARCH=arm` 下可见、通用配置里没有值的符号（`ARCH_MULTIPLATFORM`、`ARCH_MULTI_V7`、`CPU_V7`、`VFP`、`NEON`…），否则内核 `syncconfig` 会交互式提问并中止 | 全部阶段（随 overlay） |
+| `../overlay/target/linux/ipq60xx/ipq60xx_32/config-default` | **内核侧配置**（子目标 `config-default`，随 overlay 铺入）：**只**落定「只在 `ARCH=arm` 下可见、通用/目标配置里都没有值」的符号（`ARCH_MULTIPLATFORM`、`ARCH_MULTI_V7`、`CPU_V7`、`VFP`、`NEON`，以及 QSDK 私有符号）。**上游已写过的符号一律不要重复写** | 全部阶段（随 overlay） |
 | `diffconfig-stage1` | 无无线过渡件：32 位目标 + NAND/UBI + LuCI，并明确不开 ath11k / qca-wifi | 阶段一 |
 | `diffconfig-stage2`（待补） | 在 stage1 基础上打开 ath11k、IPQ6018 固件与 `board-2.bin`，并施加内存档位 | 阶段二 |
 | `diffconfig-stage3`（待补） | 在 stage2 基础上接入 NSS 硬件加速与 CPU 调频 | 阶段三 |
@@ -35,6 +35,16 @@
   转成同名内核符号，但这只对 OpenWrt Kconfig 里**定义过**的 `CONFIG_KERNEL_*` 成立；
   内核私有符号不属于这一类，只能写进内核配置文件。）
 - **内核报 `(NEW) aborted!` 时别只补一个**：`syncconfig` 一遇到未落定符号就立即中止，
-  每次只暴露一个。跑 `scripts/verify-kernel-config.sh` 会列出**全部**未落定符号
-  （它调用 `conf --listnewconfig`），逐条补进
-  `overlay/target/linux/ipq60xx/ipq60xx_32/config-default` 末尾即可。
+  每次只暴露一个，逐个补等于打地鼠。两件事：
+  - 现在已在**内核配置阶段**注入了一步自动落定（`scripts/patch-kernel-config-stage.sh`
+    给 `include/kernel-defaults.mk` 的 `Kernel/Configure/Default` 加一个 `olddefconfig`），
+    新符号按 Kconfig 默认值补齐，正常情况不会再中止；
+  - 仍要排查时跑 `scripts/verify-kernel-config.sh`，它用「集合差」列出**全部**未落定符号
+    （把 `.config` 复制到临时文件、以 `KCONFIG_CONFIG` 跑 `conf --olddefconfig`，再与原
+    `.config` 做符号集合差），逐条补进
+    `overlay/target/linux/ipq60xx/ipq60xx_32/config-default` 末尾即可。
+- **别把上游已有的符号再写一遍**：写上游已置 `=y` 的符号通常只是冗余；但若上游是
+  `# CONFIG_X is not set` 而本仓改成 `CONFIG_X=y`，就等于**改了上游取值**，还可能展开
+  一整个配置菜单、在 `CONFIG_EXPERT=y` 之下引出新的 (NEW) 符号。踩过的例子：补
+  `CONFIG_VT=y` 会把通用配置的 `# CONFIG_VT is not set` 翻成打开，多出 `CONSOLE_TRANSLATIONS`，
+  让 syncconfig 中止（见 `docs/troubleshooting.md` 第十节）。

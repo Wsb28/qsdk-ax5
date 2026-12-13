@@ -270,29 +270,21 @@ CONFIG_X509_CERTIFICATE_PARSER=y
 # netfilter：DSCP remark target 的 conntrack 扩展（QSDK 私有符号）
 # CONFIG_NF_CONNTRACK_DSCPREMARK_EXT is not set
 
-# --- 32 位串口 console（ttyMSM0）---
-# 现象：U-Boot 已成功把 FIT 内核（config@cp03-c1 / ipq6018-ax5.dtb）装载、
-# 校验、解压并跳到入口，串口停在 "Starting kernel ..." 之后再无任何输出。
-# 根因：32 位目标的这份 config-default 里没有任何串口驱动符号（照抄的厂商
-# 32 位配置默认把 SERIAL_QCOM_GENI 等关掉，且从未开 SERIAL_MSM）。设备树
-# chosen 写的是 console=ttyMSM0 / stdout-path=serial0，串口硬件是 BLSP1
-# UART3（compatible qcom,msm-uartdm）。没有驱动 -> ttyMSM0 注册不出来 ->
-# 内核在跑但 console 没挂到这个口上，串口自然静默。
-# 5.4 内核里该 UARTDM 由 drivers/tty/serial/msm_serial.c 驱动，Kconfig 符号：
-#   SERIAL_MSM（tristate，depends ARCH_QCOM，select SERIAL_CORE，匹配
-#   qcom,msm-uart / qcom,msm-uartdm，注册名 ttyMSM）
-#   SERIAL_MSM_CONSOLE（bool，depends SERIAL_MSM=y，select SERIAL_CORE_CONSOLE
-#   和 SERIAL_EARLYCON）——开它才有 console=ttyMSM0，并顺带 earlycon。
-# SERIAL_MSM 的硬依赖是 ARCH_QCOM；本文件原先没有该符号，显式置 y。
-CONFIG_ARCH_QCOM=y
-CONFIG_SERIAL_MSM=y
-CONFIG_SERIAL_MSM_CONSOLE=y
-CONFIG_SERIAL_CORE=y
-CONFIG_SERIAL_CORE_CONSOLE=y
-CONFIG_SERIAL_EARLYCON=y
-# msm_serial.c 自带 of_device_id（qcom,msm-uartdm / qcom,msm-uart）走 platform
-# 枚举，不依赖 8250 的 SERIAL_OF_PLATFORM，故不引入该符号。
-# 串口 console 归属 TTY 层；保持基本 TTY 可用
-CONFIG_TTY=y
-CONFIG_VT=y
-CONFIG_VT_CONSOLE=y
+# --- 串口 console（ttyMSM0）：符号已由「通用 / 目标」配置提供，此处不要再补 ---
+# 2026-12-14 更正。上一版曾在此补 ARCH_QCOM / SERIAL_MSM / SERIAL_MSM_CONSOLE /
+# SERIAL_CORE / SERIAL_CORE_CONSOLE / SERIAL_EARLYCON / TTY / VT / VT_CONSOLE，
+# 逐项核对基线后确认：除 VT 外全部与上游重复，且 VT 那一行正是本轮构建失败的原因。
+#   target/linux/ipq60xx/config-5.4  已有 ARCH_QCOM=y、SERIAL_MSM=y、
+#     SERIAL_MSM_CONSOLE=y、SERIAL_CORE=y、SERIAL_CORE_CONSOLE=y、SERIAL_EARLYCON=y；
+#   target/linux/generic/config-5.4   已有 TTY=y，并显式写上 # CONFIG_VT is not set。
+# 也就是说串口驱动本来就编进去了，上一批补值对 console 毫无作用。
+# 唯一的实质改动是 CONFIG_VT=y + CONFIG_VT_CONSOLE=y：它把通用配置里的「VT 关闭」
+# 翻成打开，展开 drivers/tty/Kconfig 的 VT 子菜单，在 CONFIG_EXPERT=y 之下多出
+# CONSOLE_TRANSLATIONS 这个 (NEW) 符号，使内核 syncconfig 在
+#   Enable character translations in console (CONSOLE_TRANSLATIONS) [Y/n/?] (NEW) aborted!
+# 处中止。故一并删除，恢复「VT 关闭」。
+# 串口 console（console=ttyMSM0 / stdout-path=serial0）由 SERIAL_MSM_CONSOLE +
+# SERIAL_CORE_CONSOLE 提供，不依赖 VT；VT 只服务面向显示器的虚拟终端，路由器无需。
+#
+# 结论：本文件只保留「通用 / 目标配置都没有」的私有符号补值（见上一段），
+# 凡是上游已有的符号一律不写，避免把上游取值改掉、或平白展开菜单引出 (NEW)。

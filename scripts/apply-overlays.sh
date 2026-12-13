@@ -11,6 +11,10 @@
 # 铺完还会调用 scripts/patch-vendor-tree.sh，把 ipq6018-ax5.dtb 登记进内核树的
 # arch/arm/boot/dts/Makefile（内核树里已存在的文件无法用 overlay 加一行）。
 #
+# 另外调用 scripts/patch-kernel-config-stage.sh，给内核配置阶段插入一步
+# 「NEW 符号自动落定（olddefconfig）」：QSDK 内核树含高通私有符号，目标内核的
+# 配置阶段不补这一步，syncconfig 会一次一个地 (NEW) aborted。
+#
 # 用法：
 #   ./scripts/apply-overlays.sh --tree ../qsdk
 #   ./scripts/apply-overlays.sh --tree ../qsdk --dry-run
@@ -21,6 +25,7 @@ TREE=""
 DRY_RUN="0"
 ONLY_FILES=()
 SKIP_VENDOR_PATCH="0"
+SKIP_CONFIG_STAGE="0"
 
 log() { printf '[apply-overlays] %s\n' "$*" >&2; }
 die() { printf '[apply-overlays][ERROR] %s\n' "$*" >&2; exit 1; }
@@ -36,6 +41,7 @@ usage() {
   --dry-run           只显示将发生的变化，不落盘
   --file REL          仅铺某一个相对路径（可重复）
   --skip-vendor-patch 跳过收尾的内核树设备树登记（默认会执行）
+  --skip-config-stage 跳过收尾的内核 NEW 符号自动落定注入（默认会执行）
   -h, --help          显示本帮助
 EOF
 	exit 0
@@ -47,6 +53,7 @@ while [ $# -gt 0 ]; do
 		--dry-run)           DRY_RUN="1"; shift ;;
 		--file)              ONLY_FILES+=("$2"); shift 2 ;;
 		--skip-vendor-patch) SKIP_VENDOR_PATCH="1"; shift ;;
+		--skip-config-stage) SKIP_CONFIG_STAGE="1"; shift ;;
 		-h|--help)           usage ;;
 		*) die "未知参数：$1（-h 查看用法）" ;;
 	esac
@@ -119,6 +126,17 @@ if [ "$DRY_RUN" = "0" ]; then
 		[ -f "$SELF_DIR/patch-vendor-tree.sh" ] || die "缺 scripts/patch-vendor-tree.sh（无法登记内核树设备树）"
 		log "收尾：登记内核树内的设备树 dtb 列表"
 		bash "$SELF_DIR/patch-vendor-tree.sh" --tree "$TREE"
+	fi
+
+	# 内核 NEW 符号自动落定注入：与设备树登记同理，按存在性判定 + bash 显式执行，
+	# 不依赖脚本的可执行位。QSDK 内核树带私有符号，目标内核的配置阶段若不补这一步，
+	# syncconfig 会一次一个地 (NEW) aborted（详见 patch-kernel-config-stage.sh 头注释）。
+	if [ "$SKIP_CONFIG_STAGE" = "0" ]; then
+		[ -f "$SELF_DIR/patch-kernel-config-stage.sh" ] || die "缺 scripts/patch-kernel-config-stage.sh（无法给内核配置阶段补 NEW 符号自动落定）"
+		log "收尾：给内核配置阶段插入 NEW 符号自动落定"
+		bash "$SELF_DIR/patch-kernel-config-stage.sh" --tree "$TREE"
+		grep -qF '[qsdk-ax5] 内核 NEW 符号自动落定' "$TREE/include/kernel-defaults.mk" \
+			|| die "插入后仍未在 include/kernel-defaults.mk 里找到 NEW 符号自动落定标记"
 	fi
 	log "完成：overlay 已铺入"
 else

@@ -1,7 +1,8 @@
 # overlay/
 
 对基线的**整文件覆盖**。`scripts/apply-overlays.sh` 会把本目录按同名路径 `rsync` 进源码树，
-铺完再调用 `scripts/patch-vendor-tree.sh` 做内核树里的定点登记。
+铺完再调用 `scripts/patch-vendor-tree.sh` 做内核树里的设备树定点登记，
+并调用 `scripts/patch-kernel-config-stage.sh` 给内核配置阶段插入「NEW 符号自动落定」。
 
 ## 铺设规则
 
@@ -29,7 +30,7 @@
 | `qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts` | 新增 | AX5 主设备树：以太网 1WAN+3LAN、QCA8075 PHY、pinctrl、NAND、USB3。32 位构建也用它。 |
 | `qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi` | 新增 | 小米私有 LED / 按键 / aliases（MAC 指向）/ NAND 分区。 |
 | `qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts` | 新增 | 32 位（`ARCH=arm`）跳板：`#include <arm64/qcom/ipq6018-ax5.dts>` + 同目录 `ipq6018.dtsi`。写法对齐基线自带的 32 位跳板。 |
-| `target/linux/ipq60xx/ipq60xx_32/config-default` | **覆盖** | 32 位内核配置：补齐 `ARCH_MULTIPLATFORM`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON` 等「arm 侧才可见、通用配置里没有值」的符号，否则内核 `syncconfig` 会交互式提问并中止。 |
+| `target/linux/ipq60xx/ipq60xx_32/config-default` | **覆盖** | 32 位内核配置：**只**补「arm 侧才可见、上游通用/目标配置里都没有值」的符号（`ARCH_MULTIPLATFORM`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON`，以及 QSDK 私有符号）。**上游已有的符号一律不写**——写了不但冗余，还可能把上游取值改掉、或平白展开菜单引出 (NEW)。反面例子：补 `CONFIG_VT=y` 会把通用配置的 `# CONFIG_VT is not set` 翻成打开，在 `CONFIG_EXPERT=y` 下多出 `CONSOLE_TRANSLATIONS` 这个 NEW，syncconfig 直接中止。 |
 | `target/linux/ipq60xx/image/ubinize-ipq60xx_32.cfg` | 新增 | UBI 卷布局：`kernel` / `ubi_rootfs` / `rootfs_data`(autoresize)。 |
 | `target/linux/ipq60xx/image/Makefile` | **覆盖** | 比基线多 11 行：为 AX5 生成 `fit-ax5-nand.itb` 与 `*-squashfs-factory.ubi`。 |
 | `scripts/mkits.sh` | **覆盖** | 比基线多一行：让 `-c` 生效，FIT 的 configuration 节点名成为 `config@cp03-c1`。基线把 `-c` 解析进 `CONFIGDEF` 后从未使用，`include/image.mk` 传的配置名全落空、只剩 `config@1`；红米 AX5 的 U-Boot（高通 `config_select`）按板名挑 `/configurations` 节点，挑不到就报 `Config not available` 停在命令行。详见 `docs/troubleshooting.md` 第七节。 |
@@ -53,6 +54,21 @@ GitHub 网页上传或某些检出方式会丢可执行位，早前用 `[ -x ...
 重复执行会跳过。该文件里同名的 QCOM 列表块有两处（`ifeq ($(CONFIG_IPQ_FLASH_16M_PROFILE),y)`
 与其 `else`），`ipq6018-*` 条目在 `else` 大块里，而本基线该 profile 未开（见
 `target/linux/ipq60xx/config-5.4`），因此登记落在生效的那一份上。
+
+## 内核配置阶段的定点注入（`scripts/patch-kernel-config-stage.sh`）
+
+与设备树登记同理，`include/kernel-defaults.mk` 里的 `Kernel/Configure/Default` 也需要加一行——它
+**早已存在于基线树中**，不能用 overlay 整份覆盖（会丢基线的改动），只能定点插入。
+
+原因是：目标内核的配置流程合并完三份配置**不跑 oldconfig** 就直接进 build，由
+`conf --syncconfig` 复核；而 QSDK 内核树带高通私有符号，会比这三份配置多出若干项，
+syncconfig 一碰到「可见但无值」的符号就 `(NEW) aborted!`，且**一次只报一个**。
+对比：同一棵树的**工具链内核头**构建会跑 `yes '' | make oldconfig`，所以它从不在此翻车。
+
+插入内容是在「计算 vermagic 的那一行」之前加一步
+`$(KERNEL_MAKE) olddefconfig`（失败回退 `yes "" | $(KERNEL_MAKE) oldconfig`）：非交互、把 NEW
+按 Kconfig 默认值补齐、不改动已显式赋值的符号。定点锚点、幂等标记、锚点缺失即报错，全部照
+`patch-vendor-tree.sh` 的纪律来。
 
 ## 来源
 

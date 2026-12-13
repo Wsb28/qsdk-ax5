@@ -85,9 +85,28 @@ jobs:
       - name: 关键脚本齐全
         run: |
           set -e
-          for f in scripts/patch-vendor-tree.sh scripts/verify-kernel-config.sh; do
+          for f in scripts/patch-vendor-tree.sh scripts/patch-kernel-config-stage.sh scripts/verify-kernel-config.sh; do
             test -f "$f" || { echo "缺失：$f"; exit 1; }
           done
+
+      - name: 内核 NEW 符号自动落定已接线（防 syncconfig 打地鼠）
+        run: |
+          set -e
+          f="scripts/patch-kernel-config-stage.sh"
+          bash -n "$f"
+          # 锚点必须是 Kernel/Configure/Default 里那行 vermagic，且带幂等标记
+          grep -q 'mkhash md5 > \$(LINUX_DIR)/.vermagic' "$f" || {
+            echo "$f 未以 vermagic 行作锚点：插错位置会让内核配置阶段行为异常"
+            exit 1
+          }
+          grep -q '\[qsdk-ax5\] 内核 NEW 符号自动落定' "$f" || {
+            echo "$f 缺幂等标记，重复铺 overlay 会重复插入"
+            exit 1
+          }
+          grep -q 'patch-kernel-config-stage.sh' scripts/apply-overlays.sh || {
+            echo "scripts/apply-overlays.sh 未调用 patch-kernel-config-stage.sh：QSDK 私有符号仍会让 syncconfig 以 (NEW) 中止"
+            exit 1
+          }
 
       - name: 铺入后补执行位逻辑存在（防 mkits.sh Error 126）
         run: |
@@ -107,4 +126,5 @@ jobs:
           bash ./scripts/apply-overlays.sh        --help > /dev/null
           bash ./scripts/collect-artifacts.sh     --help > /dev/null
           bash ./scripts/patch-vendor-tree.sh     --help > /dev/null
+          bash ./scripts/patch-kernel-config-stage.sh --help > /dev/null
           bash ./scripts/verify-kernel-config.sh  --help > /dev/null
