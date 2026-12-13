@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# verify-kernel-config.sh —— 校验 32 位内核配置与设备树登记是否按预期生效
+#
+# 在源码树完成一次编译后运行：定位 build_dir 下 ipq60xx_32 的内核源码目录，
+# 逐项核对 ARM 平台族 / 浮点 / 设备树相关选项，并确认 AX5 设备树已进内核树、
+# 已登记进 arch/arm/boot/dts/Makefile 的 dtb 列表、dtb 是否真的编出来。
+#
+# 背景：QSDK 空 defconfig 下 ARCH=arm 侧的平台族符号（ARCH_MULTIPLATFORM、
+# ARCH_MULTI_V7、CPU_V7、VFP、NEON…）在通用配置里没有值，内核 syncconfig 会
+# 逐条交互式提问（日志里表现为「… (NEW) aborted!」）。这些值由
+# target/linux/ipq60xx/ipq60xx_32/config-default 提供，本脚本就是核对它生效。
+#
+# 用法：
+#   ./scripts/verify-kernel-config.sh --tree ../qsdk
+# 退出码：0 = 通过；1 = 与预期不符
+set -euo pipefail
+
+TREE=""
+
+log() { printf '[verify-kernel-config] %s\n' "$*" >&2; }
+die() { printf '[verify-kernel-config][ERROR] %s\n' "$*" >&2; exit 1; }
+
+usage() {
+	cat >&2 <<'EOF'
+用法: verify-kernel-config.sh --tree <源码树> [--subtarget NAME]
+  --tree DIR       基线源码树（必填）
+  --subtarget N    子目标名（默认 ipq60xx_32）
+  -h, --help       显示本帮助
+EOF
+	exit 0
+}
+
+SUBTARGET="ipq60xx_32"
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--tree)      TREE="$2"; shift 2 ;;
+		--subtarget) SUBTARGET="$2"; shift 2 ;;
+		-h|--help)   usage ;;
+		*) die "未知参数：$1（-h 查看用法）" ;;
+	esac
+done
+[ -n "$TREE" ] || die "必须用 --tree 指定源码树"
+[ -d "$TREE" ] || die "源码树不存在：$TREE"
+
+KD=""
+for d in "$TREE"/build_dir/target-*/linux-ipq60xx_${SUBTARGET}/linux-*; do
+	[ -d "$d" ] || continue
+	KD="$d"
+	break
+done
+if [ -z "$KD" ]; then
+	log "尚未走到内核配置阶段（构建早期即失败），跳过校验"
+	exit 0
+fi
+
+if [ ! -f "$KD/.config" ]; then
+	die "内核 .config 未生成（$KD）——配置阶段未完成；多半是 kconfig 交互式提问被中止，请看构建日志尾部的「(NEW)」提问"
+fi
+
+FAIL=0
+check_on() {
+	local sym="$1" why="$2"
+	if grep -qx "CONFIG_${sym}=y" "$KD/.config"; then
+		printf '  [OK]   %-34s %s\n' "CONFIG_${sym}=y" "$why"
+	else
+		printf '  [FAIL] %-34s %s\n' "CONFIG_${sym}=y 缺失" "$why"
+		FAIL=1
+	fi
+}
+
+log "内核配置：$KD/.config"
+echo "== ARM 平台族（config-default 负责） =="
+check_on ARCH_MULTIPLATFORM "32 位多平台前提，ARCH_QCOM 依赖它"
+check_on ARCH_MULTI_V7       "按 ARMv7 平台族编译"
+check_on CPU_V7              "Cortex-A7 内核"
+check_on VFP                 "硬浮点用户态必须由内核管理 VFP"
+check_on NEON                "neon-vfpv4 用户态需要内核 NEON 支持"
+echo "== 通用/目标配置应已带上的项 =="
+check_on USE_OF              "设备树启动"
+check_on SMP                 "4 核 SMP"
+check_on AEABI               "EABI"
+check_on MMU                 "MMU"
+
+echo "== 设备树登记 =="
+MK=""
+for d in "$TREE"/qca/src/linux-*; do
+	[ -f "$d/arch/arm/boot/dts/Makefile" ] || continue
+	MK="$d/arch/arm/boot/dts/Makefile"
+	KTREE="$d"
+	break
+done
+if [ -z "$MK" ]; then
+	printf '  [FAIL] 找不到内核树的 arch/arm/boot/dts/Makefile\n'
+	FAIL=1
+else
+	if grep -qE "^[[:space:]]*ipq6018-ax5\.dtb[[:space:]]*\\\\[[:space:]]*$" "$MK"; then
+		printf '  [OK]   %s 已登记 ipq6018-ax5.dtb\n' "${MK#"$TREE"/}"
+	else
+		printf '  [FAIL] %s 未登记 ipq6018-ax5.dtb（跑 scripts/patch-vendor-tree.sh）\n' "${MK#"$TREE"/}"
+		FAIL=1
+	fi
+	for f in \
+		"arch/arm/boot/dts/ipq6018-ax5.dts" \
+		"arch/arm64/boot/dts/qcom/ipq6018-ax5.dts" \
+		"arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi" ; do
+		if [ -f "$KTREE/$f" ]; then
+			printf '  [OK]   %s\n' "$f"
+		else
+			printf '  [FAIL] 缺 %s（overlay 未铺进去？）\n' "$f"
+			FAIL=1
+		fi
+	done
+	if [ -f "$KTREE/arch/arm/boot/Image" ] || [ -f "$KTREE/arch/arm/boot/zImage" ]; then
+		if [ -f "$KTREE/arch/arm/boot/dts/ipq6018-ax5.dtb" ]; then
+			printf '  [OK]   arch/arm/boot/dts/ipq6018-ax5.dtb 已编出\n'
+		else
+			printf '  [FAIL] 内核已编到 arch/arm/boot/，但没有 ipq6018-ax5.dtb\n'
+			FAIL=1
+		fi
+	fi
+fi
+
+if [ "$FAIL" -ne 0 ]; then
+	die "校验未通过（见上面的 [FAIL]）"
+fi
+log "校验通过"

@@ -2,6 +2,10 @@
 
 板级资产与运行时脚本。**二进制不入库**（见根 `.gitignore`），只放说明与生成/提取脚本。
 
+> ⚠️ 本目录是**仓内**资产目录，和内核树里的 `target/linux/ipq60xx/files/` 不是一回事。
+> 本基线的内核是外部内核树，OpenWrt **不会**把 `target/linux/ipq60xx/files/` 复制进内核树
+> （见 `../overlay/README.md`）。要进内核树的设备树等文件，请放 `overlay/qca/src/linux-5.4/...`。
+
 ## 规划内容
 
 | 子项 | 说明 |

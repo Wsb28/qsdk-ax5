@@ -174,7 +174,7 @@ jobs:
           restore-keys: |
             qsdk-dl-${{ inputs.variant }}-
 
-      - name: 铺入 overlay
+      - name: 铺入 overlay（含内核树设备树登记）
         env:
           QS: ${{ steps.disk.outputs.qs_root }}
         run: bash ./scripts/apply-overlays.sh --tree "$QS"
@@ -185,8 +185,13 @@ jobs:
         run: |
           set -x
           git -C "$QS" rev-parse HEAD
-          sha256sum overlay/target/linux/ipq60xx/files/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts \
-                    overlay/target/linux/ipq60xx/image/Makefile
+          sha256sum \
+            overlay/target/linux/ipq60xx/ipq60xx_32/config-default \
+            overlay/target/linux/ipq60xx/image/Makefile \
+            overlay/qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts \
+            overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts \
+            overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi
+          grep -n "ipq6018-ax5.dtb" "$QS"/qca/src/linux-*/arch/arm/boot/dts/Makefile || echo "::warning::内核树 Makefile 里没登记 ipq6018-ax5.dtb"
 
       - name: 构建（输出同时落盘）
         id: build
@@ -205,7 +210,7 @@ jobs:
           [ "$SKIP_DL" = "true" ] && args+=(--no-download)
           bash ./scripts/build.sh "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/build.log"
 
-      - name: 校验配置目标（必须 32 位 ipq60xx_32）
+      - name: 校验配置目标与内核选项（必须 32 位 ipq60xx_32）
         if: always()
         env:
           QS: ${{ steps.disk.outputs.qs_root }}
@@ -223,6 +228,9 @@ jobs:
           else
             echo "未生成 .config（构建未走到配置阶段）"
           fi
+
+          echo "--- 内核 .config 与设备树登记 ---"
+          bash ./scripts/verify-kernel-config.sh --tree "$QS"
 
       - name: 收集产物
         if: success()

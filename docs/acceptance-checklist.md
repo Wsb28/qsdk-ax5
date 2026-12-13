@@ -5,7 +5,9 @@
 ## 阶段 0：基线与环境
 
 - [ ] `fetch-base.sh --variant primary` 拉取成功，`git rev-parse HEAD` 与固定 commit 一致
-- [ ] `apply-overlays.sh` 铺入后四个关键文件到位（DTS ×2、ubinize cfg、image/Makefile）
+- [ ] `apply-overlays.sh` 铺入后关键文件到位：32 位 `ipq60xx_32/config-default`、`image/Makefile`、`ubinize-ipq60xx_32.cfg`，以及内核树内的 DTS ×3（`arch/arm/boot/dts/ipq6018-ax5.dts`、`arch/arm64/boot/dts/qcom/ipq6018-ax5.dts`、同目录 `ipq6000-xiaomi.dtsi`）
+- [ ] 内核树 `arch/arm/boot/dts/Makefile` 的 `dtb-$(CONFIG_ARCH_QCOM)` 列表里已登记 `ipq6018-ax5.dtb`（由 `patch-vendor-tree.sh` 完成）
+- [ ] `scripts/verify-kernel-config.sh --tree <源码树>` 通过：内核 `.config` 含 `CONFIG_ARCH_MULTIPLATFORM=y`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON`
 - [ ] `feeds update -a && feeds install -a` 无报错
 - [ ] 先成功编出一次**参考机型**（未改动的基线目标）的镜像，确认工具链正常
 - [ ] 构建机资源：磁盘 ≥ 60GB、内存 ≥ 8GB、`nproc` ≥ 4

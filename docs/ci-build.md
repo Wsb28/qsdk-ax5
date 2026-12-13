@@ -50,11 +50,19 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
 
 ```
 检出本仓 → 环境信息 → 扩展磁盘 → 装依赖 → 拉基线(固定 commit) → 恢复 dl 缓存
-→ 铺 overlay → 记录基线指纹 → 构建(tee 落盘) → 收产物 → 上传产物 / 上传日志
+→ 铺 overlay（rsync + 内核树 dtb 登记） → 记录基线指纹 → 构建(tee 落盘)
+→ 校验配置目标 + 校验内核配置与设备树 → 收产物 → 上传产物 / 上传日志
 ```
 
 - **拉基线**用 `scripts/fetch-base.sh`，钉在固定 commit，保证可复现；`feeds.conf` 是
   `src-link` 指向树内 `qca/feeds`，所以必须整棵树克隆。
+- **铺 overlay** 用 `scripts/apply-overlays.sh`：rsync `overlay/` 之后自动调用
+  `scripts/patch-vendor-tree.sh`，把 `ipq6018-ax5.dtb` 登记进内核树的
+  `arch/arm/boot/dts/Makefile`。本基线的内核是**外部内核树**（`qca/src/linux-5.4`），
+  `target/linux/*/files/` 与 `patches-*` 都不生效，板级资产必须落在内核树里。
+- **校验内核配置** 用 `scripts/verify-kernel-config.sh`：核对内核 `.config` 里
+  `ARCH_MULTIPLATFORM`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON` 都已落定、设备树已进树并登记。
+  该步 `if: always()`；构建在很早阶段就失败时会打印「跳过」而不误报。
 - **构建**用 `scripts/build.sh`，顺序 `feeds update/install → 写目标种子 → defconfig → 合并差量（自带 awk 实现，不调用树内 merge_config.sh）→ defconfig 收敛 → 目标硬校验 → download → make`；输出经 `tee` 落到 `build.log`。
 - 依赖列表按 Ubuntu 22.04 的 OpenWrt 编译依赖补齐（含常被漏的 `bc`、`cpio`、
   `libarchive-tools`、`quilt`、`gperf`、`diffstat`、`libtool-bin`）。
@@ -91,5 +99,7 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
 | `# Selected subtarget: generic` + `Selected profile: Default`（目标被选成 64 位） | 两种成因：①QSDK 空 `.config` 时 defconfig 默认落 64 位；②**基线树自带一份非空 generic `.config`**，旧逻辑只在 `.config` 为空时写种子，会被这份预置配置跳过（本次 CI 即此情形，日志无"已写入目标种子"行）。修复：只要给了 `--stage/--config`（或无 `.config`）就用 `configs/seed-targets.config` **强制覆盖**落定目标，再 defconfig；非 `ipq60xx_32` 判为**硬失败**。工作流另有「校验配置目标」一步打印 `Selected subtarget` |
 | `make -r olddefconfig: build failed`（配置阶段中止，连编译都没进） | QSDK 存在三处 Kconfig 递归依赖（iptables/strongswan、qca-nss-ecm、qca-nss-drv-lite），使 `make olddefconfig` 返回非 0。改用 `make defconfig` 收敛（`conf --defconfig=.config` 会照常写出 .config，并打印 `# configuration written to .config`）；`build.sh` 已替换为 defconfig 并容忍其非 0 退出，随后校验 `.config` 完整性 |
 | `[build][ERROR] 找不到 merge_config.sh（scripts/config/ 与 scripts/ 下都没有）`（exit 1） | 实测 everything411/qsdk 的 `ipq60xx` 分支**根本没有** `merge_config.sh`：`scripts/merge_config.sh` 返回 404，`scripts/` 下只有 `config`、`config/`、`diffconfig.sh`、`kconfig.pl` 等。`build.sh` 已改为**自带合并实现**（awk 就地叠加差量，语义等价 `merge_config.sh -m`，符号名含连字符也正确识别），不再依赖树内脚本，避免 QSDK/派生树缺脚本、或各版本输出语义不一致 |
+| `ARMv4 based platforms (FA526) (ARCH_MULTI_V4) [N/y/?] (NEW) aborted!`，`syncconfig` / `include/config/auto.conf.cmd` 报错（2026-12-13 CI 实测） | 切到 `ARCH=arm` 后，`ARCH_MULTIPLATFORM`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON` 这些「只在 arm 侧可见」的符号在通用配置（`target/linux/generic/config-5.4`）与目标配置里都没有值，`conf --syncconfig` 便逐条交互式提问，CI 里 stdin 不可交互 ⇒ aborted。修法：写进子目标 `target/linux/ipq60xx/ipq60xx_32/config-default`（随 overlay 铺入，本仓已补 263 行）。注意往 `configs/diffconfig-*`（OpenWrt 顶层 `.config`）里塞内核符号**不生效** |
+| 镜像阶段取不到 `ipq6018-ax5.dtb` / 只出别的板子镜像 | 设备树落点错了：本基线的内核是**外部内核树**，OpenWrt 不复制 `target/linux/ipq60xx/files/`、也不套 `patches-5.4/`；且 32 位 `DTS_DIR` 是 `arch/arm/boot/dts`，dtb 必须在内核 `dtb-y` 列表里。修法：DTS 放 `overlay/qca/src/linux-5.4/arch/...`，并用 `scripts/patch-vendor-tree.sh` 登记 `ipq6018-ax5.dtb` |
 
 > 本工作流只做**编排**：脚本逻辑仍在 `scripts/`，本地能跑的命令在云端跑的是同一套，便于两边比对。

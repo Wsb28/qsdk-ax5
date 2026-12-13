@@ -46,14 +46,21 @@ jobs:
       - name: overlay 关键文件齐全
         run: |
           set -e
-          base="overlay/target/linux/ipq60xx"
           for f in \
-            "$base/files/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts" \
-            "$base/files/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi" \
-            "$base/image/ubinize-ipq60xx_32.cfg" \
-            "$base/image/Makefile" ; do
+            "overlay/target/linux/ipq60xx/ipq60xx_32/config-default" \
+            "overlay/target/linux/ipq60xx/image/ubinize-ipq60xx_32.cfg" \
+            "overlay/target/linux/ipq60xx/image/Makefile" \
+            "overlay/qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts" \
+            "overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts" \
+            "overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi" ; do
             test -f "$f" || { echo "缺失：$f"; exit 1; }
           done
+          # 本基线的内核是外部内核树：OpenWrt 不复制 target/linux/*/files/，
+          # 板级资产放这里等于不生效，所以不允许再出现该目录。
+          if [ -e "overlay/target/linux/ipq60xx/files" ]; then
+            echo "overlay/target/linux/ipq60xx/files 已失效（外部内核树不复制 files/），请移到 overlay/qca/src/linux-5.4/ 下"
+            exit 1
+          fi
 
       - name: image/Makefile 的 recipe 行必须以 tab 缩进
         run: |
@@ -66,7 +73,9 @@ jobs:
 
       - name: verify-helper 参数解析自检
         run: |
-          bash ./scripts/fetch-base.sh        --help > /dev/null
-          bash ./scripts/build.sh             --help > /dev/null
-          bash ./scripts/apply-overlays.sh    --help > /dev/null
-          bash ./scripts/collect-artifacts.sh --help > /dev/null
+          bash ./scripts/fetch-base.sh            --help > /dev/null
+          bash ./scripts/build.sh                 --help > /dev/null
+          bash ./scripts/apply-overlays.sh        --help > /dev/null
+          bash ./scripts/collect-artifacts.sh     --help > /dev/null
+          bash ./scripts/patch-vendor-tree.sh     --help > /dev/null
+          bash ./scripts/verify-kernel-config.sh  --help > /dev/null

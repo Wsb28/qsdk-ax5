@@ -3,6 +3,14 @@
 #
 # overlay/ 内路径 = 源码树内相对路径；已存在的文件会被整份覆盖。
 #
+# 重要前提：本 Basline 的内核是「外部内核树」（target/linux/ipq60xx/Makefile 里
+# CONFIG_EXTERNAL_KERNEL_TREE 指向仓内 qca/src/linux-5.4），OpenWrt 只把它 ln -s 进
+# build_dir，既不套 target/linux/*/patches-*，也不复制 target/linux/*/files/。
+# 所以板级设备树必须铺到「内核树内」，即 overlay/qca/src/linux-5.4/arch/...
+#
+# 铺完还会调用 scripts/patch-vendor-tree.sh，把 ipq6018-ax5.dtb 登记进内核树的
+# arch/arm/boot/dts/Makefile（内核树里已存在的文件无法用 overlay 加一行）。
+#
 # 用法：
 #   ./scripts/apply-overlays.sh --tree ../qsdk
 #   ./scripts/apply-overlays.sh --tree ../qsdk --dry-run
@@ -12,6 +20,7 @@ set -euo pipefail
 TREE=""
 DRY_RUN="0"
 ONLY_FILES=()
+SKIP_VENDOR_PATCH="0"
 
 log() { printf '[apply-overlays] %s\n' "$*" >&2; }
 die() { printf '[apply-overlays][ERROR] %s\n' "$*" >&2; exit 1; }
@@ -23,20 +32,22 @@ OVERLAY="$REPO_ROOT/overlay"
 usage() {
 	cat >&2 <<'EOF'
 用法: apply-overlays.sh --tree <源码树> [选项]
-  --tree DIR     基线源码树（必填）
-  --dry-run      只显示将发生的变化，不落盘
-  --file REL     仅铺某一个相对路径（可重复）
-  -h, --help     显示本帮助
+  --tree DIR          基线源码树（必填）
+  --dry-run           只显示将发生的变化，不落盘
+  --file REL          仅铺某一个相对路径（可重复）
+  --skip-vendor-patch 跳过收尾的内核树设备树登记（默认会执行）
+  -h, --help          显示本帮助
 EOF
 	exit 0
 }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
-		--tree)    TREE="$2"; shift 2 ;;
-		--dry-run) DRY_RUN="1"; shift ;;
-		--file)    ONLY_FILES+=("$2"); shift 2 ;;
-		-h|--help) usage ;;
+		--tree)              TREE="$2"; shift 2 ;;
+		--dry-run)           DRY_RUN="1"; shift ;;
+		--file)              ONLY_FILES+=("$2"); shift 2 ;;
+		--skip-vendor-patch) SKIP_VENDOR_PATCH="1"; shift ;;
+		-h|--help)           usage ;;
 		*) die "未知参数：$1（-h 查看用法）" ;;
 	esac
 done
@@ -72,10 +83,19 @@ if [ "$DRY_RUN" = "0" ]; then
 	check_one() {
 		[ -e "$TREE/$1" ] || die "预期文件缺失：$1"
 	}
-	check_one "target/linux/ipq60xx/files/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts"
-	check_one "target/linux/ipq60xx/files/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi"
-	check_one "target/linux/ipq60xx/image/ubinize-ipq60xx_32.cfg"
-	check_one "target/linux/ipq60xx/image/Makefile"
+	if [ "${#ONLY_FILES[@]}" -eq 0 ]; then
+		check_one "target/linux/ipq60xx/ipq60xx_32/config-default"
+		check_one "target/linux/ipq60xx/image/ubinize-ipq60xx_32.cfg"
+		check_one "target/linux/ipq60xx/image/Makefile"
+		check_one "qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts"
+		check_one "qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts"
+		check_one "qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi"
+
+		if [ "$SKIP_VENDOR_PATCH" = "0" ] && [ -x "$SELF_DIR/patch-vendor-tree.sh" ]; then
+			log "收尾：登记内核树内的设备树 dtb 列表"
+			"$SELF_DIR/patch-vendor-tree.sh" --tree "$TREE"
+		fi
+	fi
 	log "完成：overlay 已铺入"
 else
 	log "完成（dry-run）"

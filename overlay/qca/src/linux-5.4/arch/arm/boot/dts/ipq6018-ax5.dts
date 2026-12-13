@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+// Redmi AX5 (RA67) —— 32 位（Cortex-A7）构建用的 arch/arm 侧跳板。
+//
+// 落点：必须铺进基线自带的内核树 qca/src/linux-5.4/arch/arm/boot/dts/。
+//   本基线是外部内核树（CONFIG_EXTERNAL_KERNEL_TREE），OpenWrt 只把 qca/src/linux-5.4
+//   软链进 build_dir，既不套 target/linux/*/patches-*，也不复制 target/linux/*/files/，
+//   所以板级资产只有放进内核树本身才会被编译到。
+//
+// 32 位构建的 DTS_DIR = arch/arm/boot/dts，内核按同目录 Makefile 的 dtb-y 列表编译；
+// 本文件即该列表中的 ipq6018-ax5.dtb（由 scripts/patch-vendor-tree.sh 登记）。
+// 板级内容从 arm64 侧复用：<arm64/...> 由内核 -I scripts/dtc/include-prefixes 解析，
+// 同目录的 ipq6018.dtsi 由内核树自带（基线树内为 32 位的同族跳板）。
+//
+// 来源：写法对齐基线树自带的 32 位跳板（如 ipq5018-db-mp03.1.dts）。
+
+/dts-v1/;
+
+#include <arm64/qcom/ipq6018-ax5.dts>
+#include "ipq6018.dtsi"
