@@ -58,7 +58,12 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
 - **构建**用 `scripts/build.sh`，顺序 `feeds update/install → 合并配置 → olddefconfig →
   make download → make`，输出经 `tee` 落到 `build.log`。
 - 依赖列表按 Ubuntu 22.04 的 OpenWrt 编译依赖补齐（含常被漏的 `bc`、`cpio`、
-  `libarchive-tools`、`quilt`、`gperf`、`diffstat`、`libtool-bin`，以及 `python` 软链）。
+  `libarchive-tools`、`quilt`、`gperf`、`diffstat`、`libtool-bin`）。
+- **Python 2 是硬依赖**：QSDK12 / OpenWrt 19.07 的前置检查（`include/prereq-build.mk`）
+  依次探测 `python` / `python2.7` / `python2`，任一须为 2.x，否则在「配置 .config」
+  阶段直接报 `Please install Python 2.x` 并中止（连编译都进不去）。工作流因此额外安装
+  jammy **universe** 里的 `python2.7` / `python2`（含 `-dev`），并把
+  `/usr/local/bin/python` 与 `python2` 指向 Python 2.7；`python3` 保留给现代工具。
 
 ---
 
@@ -82,6 +87,7 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
 | 6 小时超时被 kill | 开 `use_cache` 重跑（第二次命中 `dl/` 后会快很多）；或缩小构建范围 |
 | `feeds update` 超时 | 重跑；或把 `feeds.conf` 换成 HTTPS 镜像源 |
 | 编译中途某包报错 | 取 `build-log-*` artifact 的尾部，按 `docs/troubleshooting.md` 定位 |
-| `python: command not found` | 工作流已建 `python3` 软链；若仍报，检查 `.config` 里自定义脚本 |
+| `Please install Python 2.x`（`Checking 'python'... failed`） | 前置检查要 Python2。确认依赖步骤装了 `python2.7`/`python2`（在 universe），且 `/usr/local/bin/python` 指向 2.7 而非 python3 |
+| 某脚本 `python: command not found` 但要的是 3.x | 该脚本是现代工具，把它改成显式调 `python3`；不要把全局 `python` 软链改回 3.x，否则 prereq 又会失败 |
 
 > 本工作流只做**编排**：脚本逻辑仍在 `scripts/`，本地能跑的命令在云端跑的是同一套，便于两边比对。
