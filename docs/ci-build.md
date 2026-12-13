@@ -55,7 +55,7 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
 
 - **拉基线**用 `scripts/fetch-base.sh`，钉在固定 commit，保证可复现；`feeds.conf` 是
   `src-link` 指向树内 `qca/feeds`，所以必须整棵树克隆。
-- **构建**用 `scripts/build.sh`，顺序 `feeds update/install → 写目标种子 → defconfig → merge_config 合并差量 → defconfig 收敛 → 目标硬校验 → download → make`；输出经 `tee` 落到 `build.log`。
+- **构建**用 `scripts/build.sh`，顺序 `feeds update/install → 写目标种子 → defconfig → 合并差量（自带 awk 实现，不调用树内 merge_config.sh）→ defconfig 收敛 → 目标硬校验 → download → make`；输出经 `tee` 落到 `build.log`。
 - 依赖列表按 Ubuntu 22.04 的 OpenWrt 编译依赖补齐（含常被漏的 `bc`、`cpio`、
   `libarchive-tools`、`quilt`、`gperf`、`diffstat`、`libtool-bin`）。
 - **Python 2 是硬依赖**：QSDK12 / OpenWrt 19.07 的前置检查（`include/prereq-build.mk`）
@@ -90,6 +90,6 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
 | 某脚本 `python: command not found` 但要的是 3.x | 该脚本是现代工具，把它改成显式调 `python3`；不要把全局 `python` 软链改回 3.x，否则 prereq 又会失败 |
 | `# Selected subtarget: generic` + `Selected profile: Default`（目标被选成 64 位） | 两种成因：①QSDK 空 `.config` 时 defconfig 默认落 64 位；②**基线树自带一份非空 generic `.config`**，旧逻辑只在 `.config` 为空时写种子，会被这份预置配置跳过（本次 CI 即此情形，日志无"已写入目标种子"行）。修复：只要给了 `--stage/--config`（或无 `.config`）就用 `configs/seed-targets.config` **强制覆盖**落定目标，再 defconfig；非 `ipq60xx_32` 判为**硬失败**。工作流另有「校验配置目标」一步打印 `Selected subtarget` |
 | `make -r olddefconfig: build failed`（配置阶段中止，连编译都没进） | QSDK 存在三处 Kconfig 递归依赖（iptables/strongswan、qca-nss-ecm、qca-nss-drv-lite），使 `make olddefconfig` 返回非 0。改用 `make defconfig` 收敛（`conf --defconfig=.config` 会照常写出 .config，并打印 `# configuration written to .config`）；`build.sh` 已替换为 defconfig 并容忍其非 0 退出，随后校验 `.config` 完整性 |
-| `line 101: ./scripts/merge_config.sh: No such file or directory`（exit 127） | OpenWrt 19.07（QSDK12 底子）的合并脚本在 **`scripts/config/merge_config.sh`**，主线 21.02+ 才移到 `scripts/` 根。`build.sh` 已改为两路径自适应探测，命中即用；两处都缺时明确 `die` 报"找不到 merge_config.sh"，不再以 127 中止 |
+| `[build][ERROR] 找不到 merge_config.sh（scripts/config/ 与 scripts/ 下都没有）`（exit 1） | 实测 everything411/qsdk 的 `ipq60xx` 分支**根本没有** `merge_config.sh`：`scripts/merge_config.sh` 返回 404，`scripts/` 下只有 `config`、`config/`、`diffconfig.sh`、`kconfig.pl` 等。`build.sh` 已改为**自带合并实现**（awk 就地叠加差量，语义等价 `merge_config.sh -m`，符号名含连字符也正确识别），不再依赖树内脚本，避免 QSDK/派生树缺脚本、或各版本输出语义不一致 |
 
 > 本工作流只做**编排**：脚本逻辑仍在 `scripts/`，本地能跑的命令在云端跑的是同一套，便于两边比对。

@@ -18,6 +18,57 @@ DO_DOWNLOAD="1"
 log() { printf '[build] %s\n' "$*" >&2; }
 die() { printf '[build][ERROR] %s\n' "$*" >&2; exit 1; }
 
+# merge_config_fragment <base.config> <fragment.config>（原地更新 base.config）
+#
+# 语义等价于 OpenWrt merge_config.sh 的 `-m` 模式：
+#   逐项用 fragment 覆盖同名符号、保留 base 的其余符号、追加 fragment 中 base 没有的新符号；
+#   `CONFIG_X=y` 与 `# CONFIG_X is not set` 视为同一符号，互相覆盖；
+#   符号名允许连字符（如 CONFIG_PACKAGE_luci-app-firewall），字符类必须含 -。
+#
+# 为什么自带实现、而不调用树内脚本：
+#   QSDK 12（及部分 OpenWrt 19.07 派生树）里根本没有 merge_config.sh：
+#   实测 everything411/qsdk 的 ipq60xx 分支，scripts/merge_config.sh 返回 404，
+#   scripts/ 下只有 config、config/、diffconfig.sh、kconfig.pl 等。
+#   而且不同派生树里该脚本的位置与输出语义并不统一（有的原地写回 .config，
+#   有的写 stdout），写死路径、或假定输出位置，都会在配置阶段出错
+#   （exit 127，或把 .config 覆盖成空文件）。故统一用下面的 awk 实现，
+#   结果可预期、跨基线一致。
+merge_config_fragment() {
+	local base="$1" frag="$2"
+	awk '
+		function keyof(s,   t) {
+			if (s ~ /^CONFIG_[A-Za-z0-9_-]+=/) { sub(/=.*$/, "", s); return s }
+			if (s ~ /^#[[:space:]]*CONFIG_[A-Za-z0-9_-]+[[:space:]]+is not set[[:space:]]*$/) {
+				t = s
+				sub(/^#[[:space:]]*/, "", t)
+				sub(/[[:space:]]+is not set[[:space:]]*$/, "", t)
+				return t
+			}
+			return ""
+		}
+		FNR == NR {
+			k = keyof($0)
+			if (k != "") {
+				frag[k] = $0
+				if (!(k in seen)) { order[++n] = k; seen[k] = 1 }
+			}
+			next
+		}
+		{
+			k = keyof($0)
+			if (k != "" && (k in frag)) {
+				if (!(k in done)) { print frag[k]; done[k] = 1 }
+			} else {
+				print $0
+			}
+		}
+		END {
+			for (i = 1; i <= n; i++) { k = order[i]; if (!(k in done)) { print frag[k]; done[k] = 1 } }
+		}
+	' "$frag" "$base" > "${base}.merged"
+	mv -f "${base}.merged" "$base"
+}
+
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SELF_DIR/.." && pwd)"
 
@@ -74,16 +125,13 @@ log "step 2/4: feeds install"
 
 log "step 3/4: 配置 .config"
 
-# 0) 定位 merge_config.sh：OpenWrt 19.07（QSDK12 的底子）里它在 scripts/config/ 下，
-#    主线 21.02+ 才移到 scripts/ 根。两个位置都试，命中即用，避免路径写死。
-MERGE_CFG=""
-for cand in scripts/config/merge_config.sh scripts/merge_config.sh; do
-	if [ -f "$cand" ]; then MERGE_CFG="$cand"; break; fi
-done
+# 说明：差量合并由 build.sh 自带的 merge_config_fragment 完成（见函数注释），
+# 不调用树的 scripts/merge_config.sh —— QSDK 12 并没有该脚本，且不同派生树里
+# 它的位置与输出语义不统一，统一用内置实现可保证行为一致。
 
 # 1) 目标种子：QSDK 的 ipq60xx 目标下有 generic 与 ipq60xx_32 两个子目标，
 #    generic/config-default 是 64 位（CONFIG_64BIT=y / CONFIG_ARM64=y）。
-#    空 .config（或基线树自带的 .config，例如一切支就在仓库里放了默认配置）时
+#    空 .config（或基线树自带的 .config，例如某一分支就在仓库里放了默认配置）时
 #    `make defconfig` 都会落到 generic，日志表现为 "# Selected subtarget: generic"，
 #    编出的固件架构不符；红米 AX5（IPQ6000，cortex-a7）必须走 32 位 ipq60xx_32。
 #
@@ -117,18 +165,15 @@ if [ -n "$CONFIG_FILE" ]; then
 	[ -f "$CONFIG_FILE" ] || die "配置文件不存在：$CONFIG_FILE"
 	case "$(basename "$CONFIG_FILE")" in
 		diffconfig-*)
-			# diffconfig 是差量：以上一步 defconfig 的结果为底，再合并差量。
 			log "以 defconfig 为底，合并差量：$CONFIG_FILE"
+			FRAG_LINES="$(grep -cE '^CONFIG_[A-Za-z0-9_-]+=|^# CONFIG_[A-Za-z0-9_-]+ is not set' "$CONFIG_FILE" 2>/dev/null || echo 0)"
 			cp -f "$CONFIG_FILE" "$TREE/tmp.diffconfig"
-			if [ -z "$MERGE_CFG" ]; then
-				rm -f "$TREE/tmp.diffconfig"
-				die "找不到 merge_config.sh（scripts/config/ 与 scripts/ 下都没有），无法合并差量"
-			fi
-			if ! "$MERGE_CFG" -m .config "$TREE/tmp.diffconfig"; then
-				rm -f "$TREE/tmp.diffconfig"
-				die "merge_config.sh 合并差量失败：$CONFIG_FILE"
+			if ! merge_config_fragment ".config" "$TREE/tmp.diffconfig"; then
+				rm -f "$TREE/tmp.diffconfig" ".config.merged"
+				die "合并差量失败：$CONFIG_FILE"
 			fi
 			rm -f "$TREE/tmp.diffconfig"
+			log "差量已合并（$FRAG_LINES 项声明）"
 			;;
 		*)
 			log "直接采用配置：$CONFIG_FILE"
@@ -150,7 +195,7 @@ fi
 
 # 5) 硬校验：子目标必须为 32 位 ipq60xx_32（符号与 OpenWrt 的 check_config 同源）。
 #    校验不过就直接失败，避免把架构不符的固件刷进机器。
-SUBTARGET="$(grep -oP 'CONFIG_TARGET_SUBTARGET="\K[^"]+' .config 2>/dev/null | head -1)"
+SUBTARGET="$(grep -oP 'CONFIG_TARGET_SUBTARGET="\K[^"]+' .config 2>/dev/null | head -1 || true)"
 if [ "$SUBTARGET" = "ipq60xx_32" ]; then
 	log "目标确认：ipq60xx_32（32 位，arm/cortex-a7）"
 else
