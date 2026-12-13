@@ -112,7 +112,7 @@ CONFIG_IPQ_APSS_6018=y
 # CONFIG_ARM_ERRATA_857272 is not set
 # CONFIG_ARM_LPAE is not set
 # CONFIG_ARM_MODULE_PLTS is not set
-# CONFIG_ARM_PSCI is not set
+CONFIG_ARM_PSCI=y
 # CONFIG_ARM_PTDUMP_DEBUGFS is not set
 # CONFIG_ARM_SCMI_PROTOCOL is not set
 # CONFIG_ARM_SCPI_PROTOCOL is not set
@@ -154,7 +154,7 @@ CONFIG_IPQ_APSS_6018=y
 # CONFIG_FAULT_INJECTION is not set
 # CONFIG_FIRMWARE_MEMMAP is not set
 # CONFIG_FW_CFG_SYSFS is not set
-# CONFIG_HAVE_ARM_ARCH_TIMER is not set
+CONFIG_HAVE_ARM_ARCH_TIMER=y
 # CONFIG_HIGHMEM is not set
 # CONFIG_IPC_LOGGING is not set
 # CONFIG_IPQ_ADSS_8074 is not set
@@ -288,3 +288,14 @@ CONFIG_X509_CERTIFICATE_PARSER=y
 #
 # 结论：本文件只保留「通用 / 目标配置都没有」的私有符号补值（见上一段），
 # 凡是上游已有的符号一律不写，避免把上游取值改掉、或平白展开菜单引出 (NEW)。
+#
+# --- 例外：架构定时器与 PSCI（2026-12-14）---
+# 这两项「上游有值」，但上游给的是「未设置」，而 32 位内核必须为 y，所以显式覆盖：
+#   CONFIG_HAVE_ARM_ARCH_TIMER —— SoC 设备树里定时器是 compatible = "arm,armv8-timer"，
+#     驱动 arm_arch_timer.o 的开关 CONFIG_ARM_ARCH_TIMER 无 prompt，只能由它 select；
+#     全树里只有 ARCH_VIRT 与 mach-qcom 的 ARCH_MSM8974 会 select，ARCH_IPQ6018 不会，
+#     generic/config-5.4 又写死未设置，于是 32 位内核没有时钟源 / 时钟事件，
+#     在 console 注册之前就停住：刷完 ubi、走到 Starting kernel ... 之后串口零输出、
+#     不 panic、不重启。arm64 默认自带架构定时器，所以只有 32 位受影响。
+#   CONFIG_ARM_PSCI —— 4 个 CPU 的 enable-method = "psci"、psci 节点 = "arm,psci-1.0"；
+#     关掉它 arch/arm/kernel/psci_smp.c 不编译，次级核起不来（只剩单核）。

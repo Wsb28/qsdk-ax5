@@ -300,3 +300,51 @@
 
 - 云端：不再出现 `(NEW) aborted!`；校验段「内核符号落定检查（NEW）」与「内核配置阶段注入」均 `[OK]`。
 - 产物：应出现 `*squashfs-factory.ubi` 与 `vmlinux`/`fit-uImage.itb` 等。
+
+## 十一、真机「刷完 ubi、`Starting kernel ...` 之后串口零输出」
+
+**现象**
+
+- U-Boot 全链路正常：`nand erase/write` 写入 ubi 分区 → 重启后 `ubi0: attaching mtd1`（72 MiB、3 卷）
+  → kernel 卷读到 3936256 B → FIT `config@cp03-c1` 校验 crc32+sha1 OK → gzip 解压 OK
+  → `Loading Device Tree` OK → `Starting kernel ...`。
+- 之后**串口完全静默，且不重启**（没有 PBL/SBL1 重来）。两份不同内核的日志（kernel crc32 分别为
+  `02a9c8f6`、`1ed027d8`）表现一致，稳定复现。
+
+**排除项（逐条核对，不是估算）**
+
+- 刷写位置/形态：写入 `0x1180000`（= 72 MiB ubi 分区起点），重启后 ubi 正常挂载、卷与 FIT 全部校验通过 → 不是刷错位置、不是镜像截断。
+- 串口选路：SoC 层 `ipq6018.dtsi` 里 6 路 UART 全部 `status = "disabled"`；板级只 enable `&blsp1_uart3`
+  （`0x78b1000`，正是 U-Boot 在用的 `serial@78B1000`）；`serial0` 别名由板级 dtsi 指向它；
+  `console=ttyMSM0` 与 `SERIAL_MSM`（注册 `ttyMSM`）一致 → 不存在「console 打到别路 UART」。
+- FIT 配置名：日志出现 `Using 'config@cp03-c1' configuration` → `overlay/scripts/mkits.sh` 的 `-c` 补丁已生效。
+- 设备树内容：与参考工程 `xmb505/ax5-32bit-wrt` 的三份 DTS/dtsi **逐字一致**。
+
+**根因：32 位内核没有任何架构定时器驱动**
+
+- SoC 设备树里定时器节点是 `timer { compatible = "arm,armv8-timer"; ... }`，4 个 CPU 的
+  `enable-method` 都是 `"psci"`。
+- `drivers/clocksource/Makefile` 只用 `obj-$(CONFIG_ARM_ARCH_TIMER)` 决定是否编 `arm_arch_timer.o`；
+  而 `ARM_ARCH_TIMER` **无 prompt**，只能由 `arch/arm/Kconfig` 的 `HAVE_ARM_ARCH_TIMER`
+  （`bool "Architected timer support"`，`depends on CPU_V7`）通过 `select` 给出。
+- 全树检索 `select HAVE_ARM_ARCH_TIMER`：`arch/arm/Kconfig` 里**只有 `ARCH_VIRT`**；
+  `arch/arm/mach-qcom/Kconfig` 里**只有 `ARCH_MSM8974`**——`ARCH_IPQ6018` 不 select 它。
+- 而 `target/linux/generic/config-5.4` 又显式写着 `# CONFIG_HAVE_ARM_ARCH_TIMER is not set`，
+  子目标 `config-default` 若照抄这一行，就把它钉死在 n。
+- 结果：内核没有 clocksource / clockevent，在 `console_init()` **之前**就停住——printk 只进缓冲区，
+  串口一行都不出，也不会 panic（因此不重启）。`# CONFIG_DEBUG_LL is not set` 让早期输出也彻底不可见。
+- 64 位不受影响：arm64 侧默认带架构定时器。这正是「64 位能编能用、32 位一进内核就死」的原因。
+- 同理 `ARM_PSCI`：`arch/arm/kernel/psci_smp.c` 由它控制，关掉后 DT 的 `enable-method = "psci"`
+  无人认领，只能单核跑。
+
+**修法与判据**
+
+- `ipq60xx_32/config-default` 里显式覆盖两个上游取值：`CONFIG_HAVE_ARM_ARCH_TIMER=y`、`CONFIG_ARM_PSCI=y`
+  （上游 generic 给的是 not set，这一项属于「上游有值但不是我们要的值」，必须显式改）。
+- `ipq6018-ax5.dts` 的 `bootargs` 追加 `earlycon ignore_loglevel`：`msm_serial.c` 有
+  `OF_EARLYCON_DECLARE(msm_serial_dm, "qcom,msm-uartdm", ...)`，`earlycon` 单独给出时会走
+  `/chosen/stdout-path`，即便 console 还没注册也能打印早期日志——万一根因不止一处，这条能立刻暴露。
+- 云端判据：`scripts/verify-kernel-config.sh` 新增 4 项（`HAVE_ARM_ARCH_TIMER`、`ARM_ARCH_TIMER`、
+  `GENERIC_CLOCKEVENTS`、`ARM_PSCI`）应全部 `[OK]`。
+- 真机判据：`Starting kernel ...` 之后应开始有内核日志；即便仍有问题，也会出现
+  `earlycon` 打出的早期输出可定位。
