@@ -60,6 +60,8 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
   `scripts/patch-vendor-tree.sh`，把 `ipq6018-ax5.dtb` 登记进内核树的
   `arch/arm/boot/dts/Makefile`。本基线的内核是**外部内核树**（`qca/src/linux-5.4`），
   `target/linux/*/files/` 与 `patches-*` 都不生效，板级资产必须落在内核树里。
+  该步会先 `chmod +x scripts/*.sh` 兜底；登记调用**不依赖可执行位**（按存在性判定 +
+  `bash` 显式解释执行），避免网页上传丢了 mode 位时被静默跳过。
 - **校验内核配置** 用 `scripts/verify-kernel-config.sh`：核对内核 `.config` 里
   `ARCH_MULTIPLATFORM`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON` 都已落定、设备树已进树并登记。
   该步 `if: always()`；构建在很早阶段就失败时会打印「跳过」而不误报。

@@ -37,6 +37,10 @@
 `arch/arm/boot/dts/Makefile` 的 `dtb-$(CONFIG_ARCH_QCOM)` 列表。32 位构建的 `KERNELNAME`
 含 `dtbs`，设备树由内核按该列表编进 `DTS_DIR`(=`arch/arm/boot/dts`)，镜像配方再从那里取 dtb。
 
+登记**不要求脚本有可执行位**：`apply-overlays.sh` 按存在性判定、用 `bash` 显式解释执行。
+GitHub 网页上传或某些检出方式会丢可执行位，早前用 `[ -x ... ]` 判定会**静默跳过**登记，
+表现为云端「铺 overlay」只打印两行、`Makefile` 里却没有 `ipq6018-ax5.dtb`。
+
 登记口径：定位「第一条同族 `ipq6018-*.dtb` 条目行」并在其前插一行，行尾是否带反斜杠都不影响
 判定；插入点的 `dtb-$(CONFIG_xxx)` 块必须是 `CONFIG_ARCH_QCOM`，否则直接报错退出、不改文件；
 重复执行会跳过。该文件里同名的 QCOM 列表块有两处（`ifeq ($(CONFIG_IPQ_FLASH_16M_PROFILE),y)`

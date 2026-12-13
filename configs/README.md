@@ -31,3 +31,10 @@
 - **别把两层配置搞混**：本目录的 `diffconfig-*` 改的是 OpenWrt 顶层 `.config`（目标、软件包、rootfs 形态）；
   内核选项由子目标的 `config-default` 负责（如 `ipq60xx_32/config-default`，见 `../overlay/README.md`）。
   内核 `syncconfig` 的交互式提问只认后者，往前者里塞内核符号**不生效**。
+  （细节：`Kernel/Configure/Default` 确实会把顶层 `.config` 里**已存在**的 `CONFIG_KERNEL_*`
+  转成同名内核符号，但这只对 OpenWrt Kconfig 里**定义过**的 `CONFIG_KERNEL_*` 成立；
+  内核私有符号不属于这一类，只能写进内核配置文件。）
+- **内核报 `(NEW) aborted!` 时别只补一个**：`syncconfig` 一遇到未落定符号就立即中止，
+  每次只暴露一个。跑 `scripts/verify-kernel-config.sh` 会列出**全部**未落定符号
+  （它调用 `conf --listnewconfig`），逐条补进
+  `overlay/target/linux/ipq60xx/ipq60xx_32/config-default` 末尾即可。

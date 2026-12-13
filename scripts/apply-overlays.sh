@@ -91,10 +91,16 @@ if [ "$DRY_RUN" = "0" ]; then
 		check_one "qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts"
 		check_one "qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi"
 
-		if [ "$SKIP_VENDOR_PATCH" = "0" ] && [ -x "$SELF_DIR/patch-vendor-tree.sh" ]; then
-			log "收尾：登记内核树内的设备树 dtb 列表"
-			"$SELF_DIR/patch-vendor-tree.sh" --tree "$TREE"
-		fi
+	fi
+
+	# 内核树设备树登记：全量与 --file 模式都要做，且不依赖脚本的可执行位——
+	# GitHub 网页上传（或某些检出方式）会丢可执行位，早前用 `[ -x ... ]` 判定会静默
+	# 跳过登记，表现为「Makefile 里没登记 ipq6018-ax5.dtb」却一路编译到内核才报错。
+	# 所以这里按存在性判定，并用 bash 显式解释执行。
+	if [ "$SKIP_VENDOR_PATCH" = "0" ]; then
+		[ -f "$SELF_DIR/patch-vendor-tree.sh" ] || die "缺 scripts/patch-vendor-tree.sh（无法登记内核树设备树）"
+		log "收尾：登记内核树内的设备树 dtb 列表"
+		bash "$SELF_DIR/patch-vendor-tree.sh" --tree "$TREE"
 	fi
 	log "完成：overlay 已铺入"
 else

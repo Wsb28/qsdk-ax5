@@ -41,6 +41,8 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$TREE" ] || die "必须用 --tree 指定源码树"
 [ -d "$TREE" ] || die "源码树不存在：$TREE"
+# 归一成绝对路径：NEW 检查要切到内核目录里执行 conf，相对路径切目录后会失效。
+TREE="$(cd "$TREE" && pwd)"
 
 KD=""
 for d in "$TREE"/build_dir/target-*/linux-ipq60xx_${SUBTARGET}/linux-*; do
@@ -58,6 +60,31 @@ if [ ! -f "$KD/.config" ]; then
 fi
 
 FAIL=0
+
+# --- 诊断：一次列全内核 Kconfig 里「未在 .config 中落定」的 NEW 符号 ---
+# 内核 syncconfig 遇到 NEW 会立刻 "(NEW) aborted!"，且只暴露第一个；
+# 这里用 conf --listnewconfig 拿完整清单：凡列出的符号都要补进
+# target/linux/ipq60xx/ipq60xx_32/config-default（写法见该文件尾部注释）。
+CONF_BIN=""
+for c in "$KD/scripts/kconfig/conf" "$TREE"/qca/src/linux-*/scripts/kconfig/conf; do
+	[ -x "$c" ] || continue
+	CONF_BIN="$c"
+	break
+done
+echo "== 内核符号落定检查（NEW） =="
+if [ -n "$CONF_BIN" ]; then
+	NEW_LIST="$( ( cd "$KD" && ARCH="${KERNEL_ARCH:-arm}" "$CONF_BIN" --listnewconfig Kconfig ) 2>/dev/null | grep -E '^CONFIG_[A-Za-z0-9_]+$' || true )"
+	if [ -n "$NEW_LIST" ]; then
+		printf '  [FAIL] 仍有 %s 个符号未落定（内核 syncconfig 会以 (NEW) 中止）\n' "$(printf '%s\n' "$NEW_LIST" | grep -c .)"
+		printf '%s\n' "$NEW_LIST" | sed 's/^/         /'
+		FAIL=1
+	else
+		printf '  [OK]   内核符号已全部落定（无 NEW）\n'
+	fi
+else
+	printf '  [skip] 未找到 scripts/kconfig/conf，跳过 NEW 检查\n'
+fi
+
 check_on() {
 	local sym="$1" why="$2"
 	if grep -qx "CONFIG_${sym}=y" "$KD/.config"; then

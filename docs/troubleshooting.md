@@ -90,3 +90,38 @@
 - 32 位跳板写法（对齐基线自带的 `ipq5018-*.dts`）：
   `#include <arm64/qcom/ipq6018-ax5.dts>` + 同目录 `"ipq6018.dtsi"`；
   `<arm64/...>` 靠内核的 `-I scripts/dtc/include-prefixes` 解析，同目录 `ipq6018.dtsi` 由基线内核树自带。
+
+## 六、第二次云编译复盘（2026-12-13，第二次 CI）
+
+平台族符号补齐后重跑，构建推进得更远，但仍没到镜像阶段。两个新现象都属「上一轮被掩盖」：
+
+**1. `syncconfig` 只报第一个 NEW，别只补一个**
+
+- 现象：这次卡在 `Connection tracking extension for dscp remark target
+  (NF_CONNTRACK_DSCPREMARK_EXT) [N/y/?] (NEW) aborted!`，不再是 `ARCH_MULTI_V4`。
+- 关键判据：整段 `--syncconfig` 输出里 `(NEW)` **只有 1 处**——`conf` 一遇到未落定符号就立即
+  abort，所以**每次只暴露一个**。补一个就重跑一轮，是典型的打地鼠。
+- 一次列全的办法：内核目录里跑 `scripts/kconfig/conf --listnewconfig Kconfig`
+  （本次已接入 `verify-kernel-config.sh`，会打印 `== 内核符号落定检查（NEW）==` 并列出全部）。
+  凡列出的符号，逐条补进 `overlay/target/linux/ipq60xx/ipq60xx_32/config-default` 末尾。
+- 为什么这些符号没有值：它们只存在于基线自带的内核树（`qca/src/linux-5.4`，含高通私有补丁），
+  `target/linux/generic/config-5.4`（上游 OpenWrt 版）与 `target/linux/ipq60xx/config-5.4`
+  都没有对应条目。
+- 顺带确认合并链路：`Kernel/Configure/Default` 只把 `generic/config-5.4` → `ipq60xx/config-5.4`
+  → `ipq60xx_32/config-default` 三份**内核配置**合并成 `.config.target`（`scripts/kconfig.pl`），
+  **不做** `oldconfig`；随后编译时 `make` 才触发 `syncconfig`。所以 .config 不完整就必然 abort。
+- 已用基线同款 `kconfig.pl` 实跑验证：补进 `config-default` 的 `# CONFIG_... is not set`
+  在两步合并（`+ +` 与 `m+ +`）之后都留在 `.config` 里，注释行被安全跳过、无告警。
+
+**2. 登记脚本丢了可执行位 → 静默跳过（比报错更麻烦）**
+
+- 现象：云端「铺入 overlay」那一步**只打印两行**（`全量铺入…`、`完成…`），
+  但 `记录基线指纹` 一步随即 `::warning::内核树 Makefile 里没登记 ipq6018-ax5.dtb`。
+  DTS 三个文件都进去了，唯独 `Makefile` 里那一行没加。
+- 根因：早前登记调用写成 `[ -x "$SELF_DIR/patch-vendor-tree.sh" ] && "$SELF_DIR/patch-vendor-tree.sh" …`。
+  而仓库文件经 **GitHub 网页上传 / 某些检出方式**推送时会**丢可执行位**，
+  `-x` 判定为假 ⇒ 整段登记被静默跳过（不报错，最容易漏看）。
+- 本地已复现：把脚本 `chmod -x` 后跑 `apply-overlays.sh`，输出与云端一字不差。
+- 修法：改按 `-f`（存在性）判定，并用 `bash "$SELF_DIR/patch-vendor-tree.sh"` 显式解释执行；
+  另在工作流里加 `chmod +x scripts/*.sh 2>/dev/null || true` 兜底。
+  凡是仓内脚本互相调用，一律别依赖可执行位。

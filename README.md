@@ -40,7 +40,8 @@
 关键路径（QSDK 树内）：
 
 - 目标目录：`target/linux/ipq60xx/`，32 位子目标 `ipq60xx_32/`（`ARCH=arm`、`CPU_TYPE=cortex-a7`）；
-  32 位内核配置在 `ipq60xx_32/config-default`（ARM 平台族、CPU、浮点等符号由它落定）。
+  32 位内核配置在 `ipq60xx_32/config-default`（ARM 平台族、CPU、浮点，以及 QSDK 私有补丁引入的符号都由它落定；
+  内核 `syncconfig` 缺一个符号就 `(NEW) aborted!`，且**只报第一个**，所以要补齐——全量清单见 `scripts/verify-kernel-config.sh`）。
 - 内核源码：仓内 `qca/src/linux-5.4/`，是**外部内核树**。OpenWrt 只把它软链进 `build_dir`，
   既不套 `target/linux/*/patches-*`，也不复制 `target/linux/*/files/` —— 板级资产与内核改动必须落在这棵树里。
 - 设备树：`qca/src/linux-5.4/arch/arm64/boot/dts/qcom/`（板级内容，32 位共用）

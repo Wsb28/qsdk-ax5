@@ -177,7 +177,10 @@ jobs:
       - name: 铺入 overlay（含内核树设备树登记）
         env:
           QS: ${{ steps.disk.outputs.qs_root }}
-        run: bash ./scripts/apply-overlays.sh --tree "$QS"
+        run: |
+          # 防呆：网页上传 / 某些检出方式会丢可执行位，统一补上再调用
+          chmod +x scripts/*.sh 2>/dev/null || true
+          bash ./scripts/apply-overlays.sh --tree "$QS"
 
       - name: 记录基线指纹
         env:

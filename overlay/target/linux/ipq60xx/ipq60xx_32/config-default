@@ -261,3 +261,11 @@ CONFIG_X509_CERTIFICATE_PARSER=y
 # CONFIG_PKCS7_TEST_KEY is not set
 # CONFIG_SECONDARY_TRUSTED_KEYRING is not set
 # CONFIG_SYSTEM_EXTRA_CERTIFICATE is not set
+# --- QSDK 私有内核符号补值（通用 / 目标配置里都没有条目）---
+# 基线自带的内核树（qca/src/linux-5.4，含高通私有补丁）里有若干符号，
+# target/linux/generic/config-5.4 与 ipq60xx/config-5.4 都没有对应条目；
+# 内核 syncconfig 遇到这类「未知且无值」的符号会打印 (NEW) 并 aborted，
+# 而且只暴露第一个。凡构建日志报出的新符号，都在这里补一行取值。
+# 取值一律跟 Kconfig 默认（多数是 not set），确有功能需要再改 y。
+# netfilter：DSCP remark target 的 conntrack 扩展（QSDK 私有符号）
+# CONFIG_NF_CONNTRACK_DSCPREMARK_EXT is not set

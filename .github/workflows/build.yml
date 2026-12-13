@@ -71,6 +71,13 @@ jobs:
             echo "以下行的缩进疑似空格而非 tab："; echo "$bad"; exit 1
           fi
 
+      - name: 关键脚本齐全
+        run: |
+          set -e
+          for f in scripts/patch-vendor-tree.sh scripts/verify-kernel-config.sh; do
+            test -f "$f" || { echo "缺失：$f"; exit 1; }
+          done
+
       - name: verify-helper 参数解析自检
         run: |
           bash ./scripts/fetch-base.sh            --help > /dev/null
