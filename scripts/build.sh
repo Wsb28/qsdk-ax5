@@ -74,14 +74,29 @@ log "step 2/4: feeds install"
 
 log "step 3/4: 配置 .config"
 
-# 0) 目标种子：QSDK 的 ipq60xx 目标下有 generic 与 ipq60xx_32 两个子目标，
+# 0) 定位 merge_config.sh：OpenWrt 19.07（QSDK12 的底子）里它在 scripts/config/ 下，
+#    主线 21.02+ 才移到 scripts/ 根。两个位置都试，命中即用，避免路径写死。
+MERGE_CFG=""
+for cand in scripts/config/merge_config.sh scripts/merge_config.sh; do
+	if [ -f "$cand" ]; then MERGE_CFG="$cand"; break; fi
+done
+
+# 1) 目标种子：QSDK 的 ipq60xx 目标下有 generic 与 ipq60xx_32 两个子目标，
 #    generic/config-default 是 64 位（CONFIG_64BIT=y / CONFIG_ARM64=y）。
-#    空 .config 时 `make defconfig` 会默认落到 generic
-#    （日志表现为 "# Selected subtarget: generic"），编出的固件架构不符；
-#    红米 AX5（IPQ6000，cortex-a7）必须走 32 位的 ipq60xx_32。
-#    这里先写入目标种子，随后 defconfig 会以它为底展开（保留已有取值）。
-if [ ! -s .config ]; then
-	SEED="$REPO_ROOT/configs/seed-targets.config"
+#    空 .config（或基线树自带的 .config，例如一切支就在仓库里放了默认配置）时
+#    `make defconfig` 都会落到 generic，日志表现为 "# Selected subtarget: generic"，
+#    编出的固件架构不符；红米 AX5（IPQ6000，cortex-a7）必须走 32 位 ipq60xx_32。
+#
+#    只要「要按本仓库的可复现配置构建」（给了 --stage/--config，或没有任何 .config），
+#    就用种子强制落定目标，不能依赖 .config 是否为空——基线树可能自带一份非空 .config。
+SEED="$REPO_ROOT/configs/seed-targets.config"
+FORCE_SEED=0
+if [ -n "$CONFIG_FILE" ]; then
+	FORCE_SEED=1
+elif [ ! -s .config ]; then
+	FORCE_SEED=1
+fi
+if [ "$FORCE_SEED" = "1" ]; then
 	if [ -f "$SEED" ]; then
 		cp -f "$SEED" .config
 		log "已写入目标种子：$(basename "$SEED")（ipq60xx_32）"
@@ -90,15 +105,29 @@ if [ ! -s .config ]; then
 	fi
 fi
 
+# 2) 先以种子/已有 .config 为底跑一次 defconfig，把目标与符号表展开。
+#    用 if 包裹是因为 QSDK 存在三处 Kconfig 递归依赖（见下方校验前的说明），
+#    defconfig 可能返回非 0 但仍照常写出 .config。
+if ! make defconfig; then
+	log "警告：首次 make defconfig 返回非 0（QSDK 已知 Kconfig 递归依赖告警），继续"
+fi
+
+# 3) 合并差量（仅 diffconfig 形态）。全量 defconfig 形态直接拷为 .config。
 if [ -n "$CONFIG_FILE" ]; then
 	[ -f "$CONFIG_FILE" ] || die "配置文件不存在：$CONFIG_FILE"
 	case "$(basename "$CONFIG_FILE")" in
 		diffconfig-*)
-			# diffconfig 是差量：以默认配置为底，再合并差量
+			# diffconfig 是差量：以上一步 defconfig 的结果为底，再合并差量。
 			log "以 defconfig 为底，合并差量：$CONFIG_FILE"
 			cp -f "$CONFIG_FILE" "$TREE/tmp.diffconfig"
-			make defconfig
-			./scripts/merge_config.sh -m .config "$TREE/tmp.diffconfig"
+			if [ -z "$MERGE_CFG" ]; then
+				rm -f "$TREE/tmp.diffconfig"
+				die "找不到 merge_config.sh（scripts/config/ 与 scripts/ 下都没有），无法合并差量"
+			fi
+			if ! "$MERGE_CFG" -m .config "$TREE/tmp.diffconfig"; then
+				rm -f "$TREE/tmp.diffconfig"
+				die "merge_config.sh 合并差量失败：$CONFIG_FILE"
+			fi
 			rm -f "$TREE/tmp.diffconfig"
 			;;
 		*)
@@ -107,10 +136,10 @@ if [ -n "$CONFIG_FILE" ]; then
 			;;
 	esac
 else
-	make defconfig
+	log "未指定差量配置，沿用 defconfig 默认（目标仍由种子锁定为 ipq60xx_32）"
 fi
 
-# 1) 收敛：用 make defconfig（= conf --defconfig=.config，保留已有取值并补足默认）。
+# 4) 收敛：再跑一次 make defconfig（= conf --defconfig=.config，保留已有取值并补足默认）。
 #    不要用 `make olddefconfig`：QSDK 存在三处 Kconfig 递归依赖
 #    （iptables/strongswan、qca-nss-ecm、qca-nss-drv-lite），会让它返回非 0
 #    （日志里 "make -r olddefconfig: build failed"）而中止；
@@ -119,7 +148,7 @@ if ! make defconfig; then
 	log "警告：make defconfig 返回非 0（QSDK 已知 Kconfig 递归依赖告警），继续校验 .config 完整性"
 fi
 
-# 2) 硬校验：子目标必须为 32 位 ipq60xx_32（符号与 OpenWrt 的 check_config 同源）。
+# 5) 硬校验：子目标必须为 32 位 ipq60xx_32（符号与 OpenWrt 的 check_config 同源）。
 #    校验不过就直接失败，避免把架构不符的固件刷进机器。
 SUBTARGET="$(grep -oP 'CONFIG_TARGET_SUBTARGET="\K[^"]+' .config 2>/dev/null | head -1)"
 if [ "$SUBTARGET" = "ipq60xx_32" ]; then
