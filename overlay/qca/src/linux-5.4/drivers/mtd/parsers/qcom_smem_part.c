@@ -141,28 +141,37 @@ static int parse_qcom_smem_partitions(struct mtd_info *master,
 	int i, ret;
 
 	/*
-	 * SMEM will only store the partition table of the boot device.
-	 * If this is not the boot device, do not return any partition.
+	 * SMEM 只保存"启动盘"的分区表；不是启动盘就不建分区。
+	 *
+	 * 但 IPQ6018 的 SMEM 表未必提供项 421（flash type）与 424
+	 * （block size）—— 那是 MSM8974/ipq806x 时代的约定。这里把这两项
+	 * 降级为"可选校验"：读不到就跳过，绝不能因为读不到它们就把
+	 * 整张分区表丢掉（2026-12-14 真机日志实证：正是在这里直接返回，
+	 * 结果一个分区都没建，UBI 无从 attach）。
 	 */
 	ret = qcom_smem_get_flash_type(&smem_flash_type);
-	if (ret < 0)
-		return ret;
-
-	if ((*smem_flash_type == SMEM_FLASH_NAND && !mtd_type_is_nand(master))
-	    || (*smem_flash_type == SMEM_FLASH_SPI && !is_spi_device(of_node)))
+	if (ret < 0) {
+		pr_warn("qcom-smem: 读 flash type 项失败（%d），跳过启动盘类型校验\n",
+			ret);
+	} else if ((*smem_flash_type == SMEM_FLASH_NAND &&
+		    !mtd_type_is_nand(master)) ||
+		   (*smem_flash_type == SMEM_FLASH_SPI &&
+		    !is_spi_device(of_node))) {
+		pr_info("qcom-smem: 本设备不是 SMEM 记录的启动盘，不建分区\n");
 		return 0;
+	}
 
 	/*
 	 * Just for sanity purpose, make sure the block size in SMEM matches the
 	 * block size of the MTD device
 	 */
 	ret = qcom_smem_get_flash_blksz(&smem_blksz);
-	if (ret < 0)
-		return ret;
-
-	if (*smem_blksz != master->erasesize) {
-		pr_err("SMEM block size differs from MTD block size\n");
-		return -EINVAL;
+	if (ret < 0) {
+		pr_warn("qcom-smem: 读 flash blksz 项失败（%d），跳过块大小校验\n",
+			ret);
+	} else if (*smem_blksz != master->erasesize) {
+		pr_warn("qcom-smem: SMEM 块大小 %llu 与本设备 erasesize %u 不一致，跳过该校验\n",
+			(unsigned long long)*smem_blksz, master->erasesize);
 	}
 
 	/* Get partition pointer from SMEM */
@@ -175,6 +184,10 @@ static int parse_qcom_smem_partitions(struct mtd_info *master,
 		pr_err("SMEM partition magic invalid\n");
 		return -EINVAL;
 	}
+
+	pr_info("qcom-smem: 分区表已读到 version=%u len=%u\n",
+		le32_to_cpu(smem_parts->version),
+		le32_to_cpu(smem_parts->len));
 
 	/* Allocate and populate the mtd structures */
 	mtd_parts = kcalloc(le32_to_cpu(smem_parts->len), sizeof(*mtd_parts),
