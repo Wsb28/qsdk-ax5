@@ -112,16 +112,17 @@ static int qcom_smem_get_flash_partitions(struct smem_partition_table **pparts)
 	return 0;
 }
 
-static int of_dev_node_match(struct device *dev, void *data)
-{
-	return dev->of_node == data;
-}
-
 static bool is_spi_device(struct device_node *np)
 {
 	struct device *dev;
 
-	dev = bus_find_device(&spi_bus_type, NULL, np, of_dev_node_match);
+	/*
+	 * 5.4 的 bus_find_device() 要求 match 回调为
+	 * int (*)(struct device *, const void *)，4.14 那份自带的
+	 * of_dev_node_match() 用的是 void *，在 -Werror 下必然中止编译；
+	 * 5.4 已内置同功能的 bus_find_device_by_of_node()，直接用它。
+	 */
+	dev = bus_find_device_by_of_node(&spi_bus_type, np);
 	if (!dev)
 		return false;
 
