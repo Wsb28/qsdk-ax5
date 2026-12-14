@@ -6,18 +6,43 @@
 > 本基线的内核是外部内核树，OpenWrt **不会**把 `target/linux/ipq60xx/files/` 复制进内核树
 > （见 `../overlay/README.md`）。要进内核树的设备树等文件，请放 `overlay/qca/src/linux-5.4/...`。
 
+## 提取脚本
+
+| 脚本 | 说明 |
+| --- | --- |
+| `../scripts/extract-nwrt-assets.sh` | 从现用 Nwrt 固件（UBI 镜像）里提取板级参考件：FIT 内的设备树、`kernel.fit` 与 `rootfs.squashfs` 原始镜像、rootfs 内的 sysupgrade 与校准脚本、IPQ6018 的 `bdwlan` 校准集。UBI 与 FIT 解析都用纯 python3 标准库实现，无额外依赖；解开 rootfs 里的文件需要 `PySquashfsImage`（缺失时只导出 `rootfs.squashfs` 并给提示）。 |
+
+用法：
+
+```sh
+scripts/extract-nwrt-assets.sh backup/Nwrt-ipq6018-redmi_ax5-ap.bin out/nwrt-assets
+```
+
+## 可提取的参考件（2026-12-14 实测）
+
+| 参考件 | 镜像内来源 | 用途 |
+| --- | --- | --- |
+| `ax5-ref.dtb`（52,889 B） | FIT `/images/fdt@1` 的 `data` 属性 | 现用固件的板级设备树，用于核对 `chosen/bootargs-append`、分区与无线节点 |
+| `platform.sh`、`nand.sh`、`common.sh`、`stage2`、`do_stage2` | `/lib/upgrade/` | sysupgrade 实现参考（`ubiformat` / `ubimkvol` / `ubiupdatevol` 按卷刷写） |
+| `read_caldata_to_fs.sh`、`81_load_wifi_board_bin` | `/lib/`、`/lib/preinit/` | 本机 ART 分区取板级校准的路线 |
+| `IPQ6018/bdwlan.*`（23 个 64 KiB） | `/lib/firmware/IPQ6018/` | QSDK qca-wifi 栈的板级校准集 |
+| `IPQ6018/regdb.bin`、`fw_version.txt` | `/lib/firmware/IPQ6018/` | 监管数据库与固件版本记录 |
+
+> 更正（2026-12-14）：本 Nwrt 镜像用的是 QSDK 专有无线栈（`wifi_3_0.ko`、`qca_ol.ko`、`ath_pktlog.ko`），
+> **不含 ath11k 的 `board-2.bin` / `firmware-2.bin`**。原先按名字规划 `extract-ath11k-fw.sh` 取不到东西，
+> 已改为上表的通用提取脚本；ath11k 板级数据只在第二目标（换基到主线 6.x）落地时才需要。
+
 ## 规划内容
 
 | 子项 | 说明 |
 | --- | --- |
-| `board-2.bin` | ath11k 板级校准数据，IPQ6018 用。约 9.4KB 量级。优先从**原厂 ART 分区**提取，或从已知可用的 Nwrt 固件镜像中取。 |
-| `ath11k firmware` | IPQ6018/hw1.0 固件（`firmware-2.bin`、`board-2.bin` 等），随固件包安装。 |
+| `board-2.bin` | ath11k 板级校准数据，IPQ6018 用。**本 Nwrt 镜像里没有**，仅在第二目标（主线 6.x + ath11k）落地时才有意义。 |
+| qca-wifi 板级校准 | 本目标的无线栈是 QSDK 专有 `qca-wifi`，校准走 `/lib/read_caldata_to_fs.sh` 从本机 ART 分区读取，参考集见 `IPQ6018/bdwlan.*`。 |
 | `mac80211-regdb` | 监管数据库（若需要）。 |
 | init / 热插拔脚本 | 板级特化脚本，如无线上电时序、MAC 处理。 |
 
 ## 提取脚本（待补）
 
-- `extract-ath11k-fw.sh`：从现用 Nwrt 固件 `Nwrt-ipq6018-redmi_ax5-ap.bin`（UBI）中提取 ath11k 固件与 `board-2.bin`，用于比对与复用。
 - `extract-art.sh`：从机器 ART 分区导出板级校准，作为校准来源的权威副本。
 
 ## 来源与合规
