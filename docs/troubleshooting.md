@@ -531,3 +531,79 @@
   再往后 `UBI: attaching mtd?`、`UBI: attached`、挂 `ubi_rootfs`，进入 userspace，
   不再 `Waiting for root device`。
 - 进系统后 `cat /proc/mtd` 应能看到多个分区、`cat /proc/cmdline` 含 `ubi.mtd=rootfs`。
+
+---
+
+## 十五、`qcom_smem_part.c` 在 5.4 编不过：`bus_find_device` 的 match 回调签名收紧（2026-12-14）
+
+SMEM 分区解析器真正进内核树参与编译后，暴露第一处 4.14 → 5.4 的 API 债。这是这次全日志里**唯一一处致命错误**，已修。
+（来源：`backup/logs_133095791474.zip`）
+
+**现象**
+
+- `10_构建` 里出现：
+  `drivers/mtd/parsers/qcom_smem_part.c:124:49: error: passing argument 4 of 'bus_find_device' from incompatible pointer type [-Werror=incompatible-pointer-types]`
+- 紧接 `make[8]: *** [.../qcom_smem_part.o] Error 1`，一路冒到
+  `make: *** [toplevel.mk:254: world] Error 2`，中止在 `target/linux/install`，还没走到镜像打包。
+- 同一次日志里配置阶段是**全绿**的（`Selected subtarget: ipq60xx_32`、
+  `[OK] CONFIG_MTD_QCOM_SMEM_PARTS=y`、`[verify-kernel-config] 校验通过`），
+  所以这是**编译**阶段的错，不是配置问题。
+
+**根因：同一功能的回调，形参被加了 `const`**
+
+- 报错本身说得很清楚：期望 `int (*)(struct device *, const void *)`，实际传的是
+  `int (*)(struct device *, void *)`。
+- 那份 `qcom_smem_part.c` 来自 4.14 的 QCA 树，自带
+  `static int of_dev_node_match(struct device *dev, void *data)`（原文件第 115 行）当匹配回调。
+- 而 5.4 的 `bus_find_device()` 已把第 4 个形参收紧为 `const void *`
+  （本基线 `include/linux/device.h` 第 176–178 行），`void *` 版本不再兼容。
+- 内核编译带 `-Werror`，这条 `incompatible-pointer-types` 警告直接升级成错误；
+  编译单元一挂，`drivers/mtd` 整条链跟着失败。
+
+**修法：删掉自带回调，改用 5.4 内置的按节点查找**
+
+```diff
+-static int of_dev_node_match(struct device *dev, void *data)
+-{
+-	return dev->of_node == data;
+-}
+-
+ static bool is_spi_device(struct device_node *np)
+ {
+ 	struct device *dev;
+ 
+-	dev = bus_find_device(&spi_bus_type, NULL, np, of_dev_node_match);
++	/*
++	 * 5.4 的 bus_find_device() 要求 match 回调为
++	 * int (*)(struct device *, const void *)，4.14 那份自带的
++	 * of_dev_node_match() 用的是 void *，在 -Werror 下必然中止编译；
++	 * 5.4 已内置同功能的 bus_find_device_by_of_node()，直接用它。
++	 */
++	dev = bus_find_device_by_of_node(&spi_bus_type, np);
+ 	if (!dev)
+ 		return false;
+```
+
+- 全文件只有这一处改动，语义不变，都是按 `of_node` 在 SPI 总线上找设备。
+- 判据（已在本基线头文件核实，别照抄别的内核版本）：
+  - `include/linux/device.h` 里另有 `bus_find_device_by_of_node(`
+    本基线第 200 行 `struct bus_type *bus, const struct device_node *np)`，
+    内部就是 `bus_find_device(bus, NULL, np, device_match_of_node)`（第 202 行）。
+  - `device_match_of_node(struct device *, const void *)` 在 `drivers/base/core.c` 第 3483 行
+    无条件编译，第 3487 行 `EXPORT_SYMBOL_GPL`。
+  - 本树里**没有** `of_dev_node_match`（`of.h` / `of_device.h` / `of/base.c` 都查无此符号），
+    它只能是这份补丁自带的。
+- 用同套原型做过最小复现：旧写法报出与 CI **一字不差**的错误，新写法通过。
+
+**为什么这次才暴露**
+
+- 上一次「成功」那回跑的提交里，`patch-vendor-tree.sh` 只有 5.3 KB、SMEM 命中 0 次，
+  解析器根本没进内核树，自然编不到它 —— 那份固件也没有分区表解析能力，真机会卡在等根设备。
+- 这次解析器真正进树编译，才把这笔 4.14 的 API 债翻出来。**这是进展，不是倒退。**
+
+**通用经验（与第十四节并列）**
+
+- 从别的内核版本照搬源码时，除了符号名 / 源文件名 / compatible 要以**本树**为准（第十四节），
+  **函数签名、结构体成员、形参的 `const` 修饰**同样要以本树头文件为准。
+- 这类问题在本基线一律是**硬失败**（`-Werror`），不会静默降级；看到
+  `incompatible-pointer-types` 就按「本树头文件里的真实原型」改，不要去动编译选项。
