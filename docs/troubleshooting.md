@@ -784,3 +784,52 @@ CI 的配置检查全绿、镜像照常产出，看不出异常。
 
 **教训**：交付包内路径必须与「仓库根相对路径」逐字一致，`overlay/` 层不能省 ——
 省掉就会把文件落到仓根，静默产生第二份副本，后面的修复全部不生效。
+
+## 二十、阶段 1 收尾：32 位 UBI 固件真机打通（2026-12-15）
+
+阶段 1 目标（32 位 + UBI + 有线可控 + 进系统）全部达成。本节作为收尾归档，
+把整段踩坑链与最终真机判据集中记录，便于阶段 2 回查。
+
+**最终真机证据**（不死 U-Boot 刷入自编 `*-squashfs-factory.ubi`）：
+
+- LuCI 状态页：Model `Redmi AX5`，Architecture `ARMv7 Processor rev 4 (v7l)`，
+  Kernel Version `5.4.213`，OpenWrt 19.07-SNAPSHOT；内存 Total 约 212 MB、Available 约 160 MB。
+- 串口启动链：`Creating 21 MTD partitions`（SMEM 分区表 version=4，0:SBL1 … rootfs … overlay）
+  → `ubi0: attaching mtd18 (name "rootfs", 72 MiB)` → `Mounted root (squashfs filesystem)`
+  → UBIFS recovery 后 `mount_root: switching to ubifs overlay` → `procd: - init -` → `S95done`。
+- 有线：`qca-ssdk module init succeeded` + `EDMA ver 1 hw init` + 内置 PHY 探测成功；
+  `br-lan` 精确桥接 eth0/eth1/eth2，WAN=eth3；Windows 以太网状态实测速率 **1.0 Gbps**。
+
+**整条启动链依次排掉的坑**（详见对应小节）：
+
+1. 配置阶段 `olddefconfig` 被 QSDK 三处递归依赖终止 → 写种子 + defconfig + merge_config，禁用 olddefconfig，硬校验子目标。
+2. SMEM 解析器缺失，整片 NAND 不建分区 → 铺入 `qcom_smem_part.c` 并登记 Kconfig/Makefile（第十四节）。
+3. 4.14 代码 `of_dev_node_match` 签名在 5.4 不兼容 → 改用内置 `bus_find_device_by_of_node`（第十五节）。
+4. SMEM 项 421/424 当硬门槛，IPQ6018 读不到 → 降级为可选校验（“Unable to read flash type”）。
+5. 降级 424 后空指针解引用（r4=0xfffffffe）→ 本地 blksz 回退 `master->erasesize`（第十六节）。
+6. 有线 `PHY not found` / `probe failed -14` → DTS 端口拓扑 dp1..dp4 改为 dp2..dp5、删 phy-handle、mdio 平铺（第十七节）。
+7. 修复不生效 → 新 DTS 被推到仓根 `qca/` 而非 `overlay/qca/`，参与编译的一直是旧份（第十九节）。
+
+**两个被真机推翻的中间结论（避免回退）**：
+
+- 挂根**不依赖** `CONFIG_MTD_UBI_BLOCK` / `root=/dev/ubiblock0_1`：本机 5.4.213 用
+  `root=mtd:ubi_rootfs` 直接挂上（device 31:22）。`MTD_UBI_BLOCK` 保留开启但非必需（第十八节）。
+- 内核版本（5.4）不是有线起不来的原因：同代 QSDK 私有 NSS/qca-ssdk 栈原生基线即 5.4，
+  实证能跑；所有失败均来自适配代码与 DTS，而非“内核太老”。
+
+**两条良性噪声，不要再当故障处理**：
+
+- 切 overlay 之前（只读 squashfs 阶段）的
+  `touch /etc/config/... Read-only file system`、`uci: Entry not found`、
+  `Unsupported: not found`、`can't create /etc/board.json`：挂 UBIFS overlay 后重跑即恢复。
+  判据是最终 `br-lan` 精确桥接 eth0/eth1/eth2（确属 02_network 的 redmi,ax5 分支），即网络已正确初始化。
+- U-Boot 下手动敲 `mtdparts` 看到的单个 `fs` 分区，是网页刷写临时视图；
+  正常走 bootipq 后以 SMEM 那张 21 项表为准（`smeminfo`），两者不矛盾。
+
+**链路速率**：若串口/对端只协商到 100M，先换确认良好的千兆网线、对端插千兆口；
+PHY 驱动正常时与固件无关（本次换线后即 1.0 Gbps）。
+
+**阶段 1 尚未覆盖、留待后续**：
+
+- `sysupgrade.bin` 的 LuCI 在线升级与配置保留（需补 `lib/upgrade/platform.sh`，按 kernel/rootfs/rootfs_data 三卷刷写）。
+- 无线（阶段 2）：ath11k + IPQ6018 固件 + `board-2.bin`（含 Redmi-AX5 variant BDF）或 QSDK 原生 qca-wifi 栈，二选一。

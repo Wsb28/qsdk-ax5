@@ -2,7 +2,7 @@
 
 红米 AX5（RA67，IPQ6000）的 QSDK / OpenWrt 固件构建仓。
 
-**第一目标**：在本仓自行编译出「无线可用」的 QSDK 5.4（内核 5.4.164，32 位 ARMv7）红米 AX5 OpenWrt 固件。
+**第一目标**：在本仓自行编译出「无线可用」的 QSDK 5.4（内核 5.4.213，32 位 ARMv7）红米 AX5 OpenWrt 固件。
 **第二目标**：换基到 OpenWrt 主线 `qualcommax/ipq60xx`（6.x），探讨内核升级。
 
 配套方案文档：`../红米AX5-QSDK-OpenWrt分阶段实施方案.md`（本仓 README 只保留可操作部分）。
@@ -20,6 +20,8 @@
 | 交换 | QCA8075（1WAN + 3LAN） |
 
 机器已刷不死 U-Boot 并完成大分区，现用 QSDK 12.1（Nwrt）固件，无线可用，开机余量约 102MB / 190MB。
+
+- **阶段进度（2026-12-15）**：阶段 1 已打通。自编 32 位（ARMv7，内核 5.4.213）UBI 固件，`factory.ubi` 经不死 U-Boot 刷入后真机完整启动进 LuCI，机型识别为 Redmi AX5，1WAN+3LAN 千兆链路（1.0 Gbps）正常。无线属阶段 2，本版过渡件未含无线。
 
 - 分区形态：rootfs 走 UBI，启动参数 `ubi.mtd=rootfs root=/dev/ubiblock0_1 rootfstype=squashfs`。
 - 该机 U-Boot 环境已损坏（`bad CRC, using default environment`），其**内置默认 `bootargs`**
@@ -68,7 +70,7 @@
 ## 三、四阶段
 
 1. **阶段 0 基线与环境**：拉基线、装依赖、先跑通一次参考机型的完整编译。
-2. **阶段 1 设备适配 + 过渡件**：补 DTS 与镜像配方，先出一个**关无线**、能启动能上网的精简件（保底与排障基线）。
+2. **阶段 1 设备适配 + 过渡件**：补 DTS 与镜像配方，先出一个**关无线**、能启动能上网的精简件（保底与排障基线）。**✅ 已完成（2026-12-15）**，真机证据见 `docs/troubleshooting.md` 第二十节。
 3. **阶段 2 无线打通**：开 ath11k、装 IPQ6018 固件与 `board-2.bin`、补 DTS 无线节点、施加 256MB 内存档位。
 4. **阶段 3 性能与稳定性**：NSS 硬件加速、CPU 调频、24 小时稳定性。
 5. **阶段 4 内核 6.x**：换基到 `qualcommax/ipq60xx`，复用 DTS 与校准文件。
@@ -138,7 +140,10 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
 
 见 `docs/acceptance-checklist.md`。阶段 1 与阶段 2 的成功标志：
 
-- 阶段 1：不死 U-Boot 刷 `factory.ubi` 能启动进 LuCI；1WAN+3LAN 正常上网；LuCI 内刷 `sysupgrade.bin` 成功且配置保留。
+- 阶段 1（截至 2026-12-15）：
+  - ✅ 不死 U-Boot 刷 `factory.ubi` 完整启动进 LuCI（Redmi AX5，ARMv7，5.4.213，可用内存约 160/212 MB）。
+  - ✅ 1WAN+3LAN 正常，LAN 桥 br-lan=eth0/eth1/eth2，真机链路协商到 **1.0 Gbps**。
+  - ⏳ `sysupgrade.bin` 在 LuCI 内升级并保留配置：尚未验证（仓内暂无 `lib/upgrade/platform.sh`，计划随阶段 2 一并补，误写卷有变砖风险，验证前只用不死 U-Boot 刷 `factory.ubi`）。
 - 阶段 2：出现 `wlan0` / `wlan1`，能扫描、关联、拿 DHCP、访问外网；5G 可用。
 
 ---
