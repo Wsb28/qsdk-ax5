@@ -396,3 +396,51 @@
 - panic 正文那一行；若下一轮仍 panic，请把**从 `Starting kernel ...` 起的整段日志**发全，别裁中段。
 - 另一条独立路径：在 U-Boot 提示符下 `printenv bootargs` 看内置默认值；必要时
   `setenv bootargs` 后再 `saveenv`（顺带修掉 bad CRC），让设备树那段重新生效。
+
+---
+
+### 十三、`UBI error: cannot open mtd rootfs, error -2`：UBI 分区名是 fs，不是 rootfs（第十二节作废）
+
+2026-12-14 11:14 拿到**从 PBL 到等待根设备的完整日志**后，第十二节「panic + 参数被顶掉导致根挂不上」
+的推测被证据推翻：内核根本没有 panic，而是干净地停在等待根设备；真正的错只有一行。
+
+**实证根因（逐行）**
+
+- `[1.323447] UBI error: cannot open mtd rootfs, error -2`：`-2` 即 `ENOENT`。内核按
+  命令行 `ubi.mtd=rootfs` **按名字**找 MTD 分区，但本机 SMEM 分区表里这个 UBI 分区叫
+  **`fs`**（与早前 U-Boot 里 `ubi part rootfs` 卸掉、`ubi part fs` 成功是同一事实），UBI 没 attach。
+- `[1.334215] Waiting for root device /dev/ubiblock0_1...` 之后无限等待：UBI 没起来，
+  `ubiblock0_1` 永不出现；且 ubiblock 默认不自动给卷建块设备。这是第十二节把根设备改成
+  `/dev/ubiblock0_1` 引入的**错误方向**。
+- 旁证：命令行里同时存在两个 `root=`（内置 `root=mtd:ubi_rootfs` + 追加 `root=/dev/ubiblock0_1`），
+  内核取后者，于是去等那个不会出现的 ubiblock。
+
+**为什么 `root=mtd:ubi_rootfs` 才是对的**
+
+- 这是 OpenWrt/QSDK 对内核 `prepare_namespace` 的专有处理：`root_device_name` 以 `mtd`/`ubi`
+  开头时走特殊挂载路径，由**已 attach 的 UBI 按卷名 `ubi_rootfs` 挂根**，不经过 `name_to_dev_t`，
+  也不依赖 ubiblock 块设备。本机三个 UBI 卷正是 `kernel / ubi_rootfs / rootfs_data`。
+- 上游 5.4/6.18 主线内核本身没有这条解析，是 OpenWrt target patch 提供；本 QSDK 基线沿用该写法
+  （U-Boot 内置默认值就是它）。
+
+**本仓的最终处理**
+
+- `ipq6018-ax5.dts`：
+  - 主 `bootargs` 保底段改为 `console=ttyMSM0,115200n8 ubi.mtd=fs root=mtd:ubi_rootfs rootfstype=squashfs rootwait`；
+  - `bootargs-append` 只追加 `swiotlb=1 coherent_pool=2M ubi.mtd=fs earlycon ignore_loglevel`，
+    **不再覆盖 root=**（沿用内置的 `mtd:ubi_rootfs`）。
+- 两个 `ubi.mtd=` 并存是安全的：`drivers/mtd/ubi/build.c` 的 `ubi_init_attach()` 对命令行里
+  每个 `ubi.mtd` 逐个 `open_mtd_device()`；UBI 编进内核（非模块）时，单个打开失败只
+  `pr_err(...cannot open mtd...)` 后 `continue`，不中止。因此会先打一行 rootfs 的 `error -2`、
+  再由 fs 成功 attach，该行无害。
+- `verify-kernel-config.sh`：「根挂载」节只硬校验 `CONFIG_MTD_UBI=y`、`CONFIG_SQUASHFS=y`，
+  **删掉**上一版错误要求的 `CONFIG_MTD_UBI_BLOCK`；设备树登记块内新增 bootargs 断言——
+  出现 `ubiblock0_1` 赋值即 FAIL，含 `ubi.mtd=fs` 才 OK。
+
+**真机验收**
+
+- 启动日志中 `cannot open mtd rootfs, error -2` 之后应紧跟 `UBI: attaching mtd1` /
+  `UBI: attached` 与 `ubi0:rootfs` 之类卷挂载，随后进入 userspace，不再卡在 Waiting for root device。
+- 想彻底去掉那行无害报错，可在 U-Boot 里
+  `setenv bootargs 'console=ttyMSM0,115200n8 ubi.mtd=fs root=mtd:ubi_rootfs rootfstype=squashfs rootwait'`
+  后 `saveenv`（顺带修掉 bad CRC）；不改也能正常启动。

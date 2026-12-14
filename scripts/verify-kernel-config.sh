@@ -149,12 +149,13 @@ check_on SERIAL_CORE_CONSOLE "串口 console 支撑"
 check_on SERIAL_EARLYCON     "earlycon 支撑"
 check_on TTY                 "TTY 层（通用配置提供）"
 
-echo "== 根挂载（UBI / ubiblock / squashfs） =="
-# 命令行 root=/dev/ubiblock0_1 依赖这三项；本机 U-Boot 内置默认环境给的是
-# root=mtd:ubi_rootfs，本仓改用 bootargs-append 把根设备定回 ubiblock
-# （见 docs/troubleshooting.md 第十二节）。缺失即说明这套口径不成立，直接失败。
+echo "== 根挂载（UBI attach + squashfs + 按卷名挂根） =="
+# 真机日志实证卡点：`UBI error: cannot open mtd rootfs, error -2` 后停在
+# Waiting for root device —— 本机 SMEM 分区表里 UBI 分区名是 **fs**，不是 rootfs。
+# 根设备走 QSDK 原生的 root=mtd:ubi_rootfs（内核 prepare_namespace 对 mtd: 前缀特殊解析，
+# 由已 attach 的 UBI 按卷名挂根），**不依赖 ubiblock**；ubiblock 默认也不自动建块设备，
+# 用 /dev/ubiblock0_1 反而会永远等不到。故这里只硬校验 attach 与解压器两项。
 check_on MTD_UBI             "UBI 卷（kernel / ubi_rootfs / rootfs_data）"
-check_on MTD_UBI_BLOCK       "/dev/ubiblock0_1 这类 UBI 只读块设备节点"
 check_on SQUASHFS            "rootfstype=squashfs 的解压器"
 
 echo "== 设备树登记 =="
@@ -186,6 +187,21 @@ else
 			FAIL=1
 		fi
 	done
+	# bootargs 分区名断言（真机日志：ubi.mtd=rootfs -> cannot open mtd rootfs, error -2）。
+	# 只匹配真正的属性赋值（bootargs = "..." 或 bootargs-append = "..."），注释里出现
+	# ubiblock0_1 这个词（用于说明"不要再用"）不算数，避免误报。
+	BOOTARGS_DTS="$KTREE/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts"
+	if [ -f "$BOOTARGS_DTS" ]; then
+		if grep -qE 'bootargs(-append)?[[:space:]]*=[[:space:]]*"[^"]*ubiblock0_1' "$BOOTARGS_DTS"; then
+			printf '  [FAIL] bootargs 仍把根设备写成 /dev/ubiblock0_1，应回到 mtd:ubi_rootfs\n'
+			FAIL=1
+		elif grep -qE 'bootargs(-append)?[[:space:]]*=[[:space:]]*"[^"]*ubi\.mtd=fs' "$BOOTARGS_DTS"; then
+			printf '  [OK]   bootargs 用 ubi.mtd=fs（真机 UBI 分区名）\n'
+		else
+			printf '  [FAIL] bootargs 缺 ubi.mtd=fs，内核将 cannot open mtd rootfs (error -2)\n'
+			FAIL=1
+		fi
+	fi
 	if [ -f "$KTREE/arch/arm/boot/Image" ] || [ -f "$KTREE/arch/arm/boot/zImage" ]; then
 		if [ -f "$KTREE/arch/arm/boot/dts/ipq6018-ax5.dtb" ]; then
 			printf '  [OK]   arch/arm/boot/dts/ipq6018-ax5.dtb 已编出\n'
