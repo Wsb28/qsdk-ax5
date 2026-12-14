@@ -35,8 +35,21 @@
 
 	chosen {
 		stdout-path = "serial0:115200n8";
-		bootargs = "console=ttyMSM0,115200n8 earlycon ignore_loglevel loglevel=8 root=/dev/ubiblock0_1 rw rootwait init=/sbin/init";
-		bootargs-append = " swiotlb=1 coherent_pool=2M";
+
+		// 本机的 不死 U-Boot 处于「bad CRC -> 用内置默认环境」状态，其内置 bootargs 非空；
+		// U-Boot 的 fdt fixup 会把下面这段 **整段替换**，只把 bootargs-append 追加到末尾。
+		// 实测内核拿到的命令行是：
+		//   console=ttyMSM0,115200n8 ubi.mtd=rootfs root=mtd:ubi_rootfs rootfstype=squashfs rootwait
+		//   （后面再接本文件的 bootargs-append）
+		// 所以这里写成完整、自洽的一套，只作为「U-Boot 环境被清空」时的保底；
+		// 凡是必须生效的参数一律放 bootargs-append。
+		bootargs = "console=ttyMSM0,115200n8 ubi.mtd=rootfs root=/dev/ubiblock0_1 rootfstype=squashfs rootwait";
+
+		// 追加段：U-Boot 唯一保证会拼在命令行末尾的一段（实测 swiotlb/coherent_pool 就是从这里进的）。
+		// 同名参数「后到者为准」，所以这里的 root= 会盖掉 U-Boot 内置环境里的 root=mtd:ubi_rootfs，
+		// 把根设备定回本仓口径的 /dev/ubiblock0_1（ubinize 配方里 ubi_rootfs = vol_id 1）。
+		// earlycon（走 stdout-path）/ignore_loglevel 只影响日志可见度，不改变功能。
+		bootargs-append = " swiotlb=1 coherent_pool=2M root=/dev/ubiblock0_1 rootfstype=squashfs rootwait earlycon ignore_loglevel";
 	};
 };
 

@@ -348,3 +348,51 @@
   `GENERIC_CLOCKEVENTS`、`ARM_PSCI`）应全部 `[OK]`。
 - 真机判据：`Starting kernel ...` 之后应开始有内核日志；即便仍有问题，也会出现
   `earlycon` 打出的早期输出可定位。
+
+## 十二、真机进内核后 panic 重启；U-Boot 内置默认环境顶掉了设备树 bootargs（2026-12-14）
+
+架构定时器补上后，真机第一次**进了内核**：`Booting Linux` 起有完整日志、4 核全部起来、
+`arch_timer: cp15 and mmio timer(s) running at 24.00MHz`、`ttyMSM0` console 在 0.745s 生效。
+但约 1.8s 处内核 panic，`Rebooting in 5 seconds..`（`panic_timeout=5`）后重启。
+
+**现象**
+
+- panic 正文（`Kernel panic - not syncing: …`）在粘贴时连同头部一起被裁掉，只剩 `CPU0: stopping`
+  与栈回溯，所以**原因行缺失**——定位下一步卡在这里。
+- 栈回溯之后的 `Couldn't get reading for sensor 4/5/8/14` 与 `The reading for sensor 7/13/15 is 0x…`
+  出现在 `Rebooting in 5 seconds..` **之前**，更像另一个 CPU 上 deferred probe 的缓冲被 panic 路径
+  一并刷出，不能当成 panic 正文来读。
+
+**实测：设备树 bootargs 被 U-Boot 顶掉**
+
+- 内核打印的 `Kernel command line` 是
+  `console=ttyMSM0,115200n8 ubi.mtd=rootfs root=mtd:ubi_rootfs rootfstype=squashfs rootwait swiotlb=1 coherent_pool=2M`。
+- 它**不等于**本仓 `ipq6018-ax5.dts` 的 `chosen/bootargs` 写的那串：`earlycon`、`loglevel`、`init=`
+  都没了，根设备也换成了 `root=mtd:ubi_rootfs`。
+- 机制：本机 U-Boot 日志有 `*** Warning - bad CRC, using default environment`，`bootargs` 取的是
+  **编译进引导程序的内置默认值**；U-Boot 的 fdt fixup 在环境变量 `bootargs` 非空时把
+  `/chosen/bootargs` **整段替换**，只把 `/chosen/bootargs-append` 追加到命令行末尾。
+  实测 `swiotlb=1 coherent_pool=2M` 来自追加段、其余来自 U-Boot 默认值，与这条机制吻合。
+- 结论：**设备树里的主 `bootargs` 在本机永远不会生效**；必须落地的东西只能写 `bootargs-append`，
+  或在 U-Boot 里改环境（见文末）。
+
+**这不是「参数掉光」**
+
+- U-Boot 默认那段自带 `ubi.mtd=rootfs`、`rootfstype=squashfs`、`rootwait`，根挂载三件套并没丢；
+  与本仓 README 记录的口径相比只差根设备写法（`root=mtd:ubi_rootfs` 对 `/dev/ubiblock0_1`）。
+
+**本仓的处理**
+
+- `ipq6018-ax5.dts`：`chosen/bootargs` 补全为自洽的一套（U-Boot 环境被清空时保底）；
+  同时在 `bootargs-append` 里把根设备口径**定死**为 `root=/dev/ubiblock0_1 rootfstype=squashfs rootwait`
+  （追加段排在最后、同名参数后到者为准，必然覆盖 U-Boot 默认值），并带上 `earlycon ignore_loglevel`。
+- `ipq6000-xiaomi.dtsi`：删掉重复的 `bootargs-append`，避免同一属性两处定义、生效归属不清。
+- `verify-kernel-config.sh`：新增「根挂载（UBI / ubiblock / squashfs）」一节，断言
+  `CONFIG_MTD_UBI=y`、`CONFIG_MTD_UBI_BLOCK=y`、`CONFIG_SQUASHFS=y` —— 这三项是
+  `root=/dev/ubiblock0_1` 成立的前提，缺了就在云端直接失败，不拖到刷机之后。
+
+**下一步需要的信息**
+
+- panic 正文那一行；若下一轮仍 panic，请把**从 `Starting kernel ...` 起的整段日志**发全，别裁中段。
+- 另一条独立路径：在 U-Boot 提示符下 `printenv bootargs` 看内置默认值；必要时
+  `setenv bootargs` 后再 `saveenv`（顺带修掉 bad CRC），让设备树那段重新生效。

@@ -22,6 +22,10 @@
 机器已刷不死 U-Boot 并完成大分区，现用 QSDK 12.1（Nwrt）固件，无线可用，开机余量约 102MB / 190MB。
 
 - 分区形态：rootfs 走 UBI，启动参数 `ubi.mtd=rootfs root=/dev/ubiblock0_1 rootfstype=squashfs`。
+- 该机 U-Boot 环境已损坏（`bad CRC, using default environment`），其**内置默认 `bootargs`**
+  会顶掉设备树里的 `chosen/bootargs`；因此凡「必须生效」的启动参数都写进设备树的
+  `bootargs-append`（U-Boot 会把它追加到命令行末尾，同名参数后到者为准）。
+  详见 `docs/troubleshooting.md` 第十二节。
 - 本仓只负责**产出固件文件**，刷写交给不死 U-Boot 网页界面，不在本仓职责内。
 
 ---

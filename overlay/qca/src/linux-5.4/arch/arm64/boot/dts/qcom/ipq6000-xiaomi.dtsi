@@ -29,9 +29,8 @@
 		label-mac-device = "/soc/dp4";
 	};
 
-	chosen {
-		bootargs-append = " swiotlb=1 coherent_pool=2M";
-	};
+	// chosen / bootargs 一律由 ipq6018-ax5.dts 统一给出：同一属性在两处定义会互相覆盖，
+	// 只留一处才没有「哪一份生效」的歧义（本机 U-Boot 会顶掉主 bootargs，务必看那处注释）。
 
 	leds {
 		compatible = "gpio-leds";

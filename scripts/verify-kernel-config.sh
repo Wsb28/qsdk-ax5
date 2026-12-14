@@ -149,6 +149,14 @@ check_on SERIAL_CORE_CONSOLE "串口 console 支撑"
 check_on SERIAL_EARLYCON     "earlycon 支撑"
 check_on TTY                 "TTY 层（通用配置提供）"
 
+echo "== 根挂载（UBI / ubiblock / squashfs） =="
+# 命令行 root=/dev/ubiblock0_1 依赖这三项；本机 U-Boot 内置默认环境给的是
+# root=mtd:ubi_rootfs，本仓改用 bootargs-append 把根设备定回 ubiblock
+# （见 docs/troubleshooting.md 第十二节）。缺失即说明这套口径不成立，直接失败。
+check_on MTD_UBI             "UBI 卷（kernel / ubi_rootfs / rootfs_data）"
+check_on MTD_UBI_BLOCK       "/dev/ubiblock0_1 这类 UBI 只读块设备节点"
+check_on SQUASHFS            "rootfstype=squashfs 的解压器"
+
 echo "== 设备树登记 =="
 MK=""
 for d in "$TREE"/qca/src/linux-*; do
