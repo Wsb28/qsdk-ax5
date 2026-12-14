@@ -299,3 +299,20 @@ CONFIG_X509_CERTIFICATE_PARSER=y
 #     不 panic、不重启。arm64 默认自带架构定时器，所以只有 32 位受影响。
 #   CONFIG_ARM_PSCI —— 4 个 CPU 的 enable-method = "psci"、psci 节点 = "arm,psci-1.0"；
 #     关掉它 arch/arm/kernel/psci_smp.c 不编译，次级核起不来（只剩单核）。
+#
+# --- 例外：NAND SMEM 分区解析（2026-12-14，真机日志实证）---
+# 现象（11:54 串口日志）：nand: ESMT GD9FS1G8F2A 整片识别正常，但其后**没有任何
+#   「Creating N MTD partitions」**；命令行 ubi.mtd=1 报
+#   `UBI error: cannot open mtd 1, error -19`（-ENODEV，mtd1 编号都不存在），
+#   ubi.mtd=rootfs 报 error -2（-ENOENT），最后 Waiting for root device /dev/ubiblock0_1。
+# 即：32 位内核只认出整片 NAND，一个分区都没建，自然没有 mtd0/mtd1，UBI 无从 attach。
+# U-Boot 侧 `smem ram ptable found: ver: 2 len: 4` 证明 SMEM 分区表（4 项）是好的；
+# DTS 里 partitions { compatible = "qcom,smem-part"; } 与 nand ECC 参数也都在并生效
+# （否则连芯片型号都出不来）。缺的是内核侧解析器：
+#   CONFIG_MTD_QCOMSMEM_PARTS —— drivers/mtd/parsers/qcomsmempart.o，运行时
+#     qcom_smem_get(SMEM_APPS, SMEM_AARM_PARTITION_TABLE) 读 SMEM 分区表建分区。
+#     依赖链：MTD_QCOMSMEM_PARTS -> QCOM_SMEM -> QCOM_SCM（select 自动带上，无需手写）。
+# arm64 默认开它，32 位 generic/ipq60xx 配置没开 → 有整片、无分区、无 mtd、UBI 全失败。
+# 打开后分区名即为标准 rootfs（kernel / rootfs / /dev/rootfs_data 等卷），
+# ubi.mtd=rootfs 正确；早前「分区名是 fs」的说法据此作废（那是 U-Boot 自己的分区视图）。
+CONFIG_MTD_QCOMSMEM_PARTS=y

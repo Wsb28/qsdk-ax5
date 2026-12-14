@@ -36,22 +36,24 @@
 	chosen {
 		stdout-path = "serial0:115200n8";
 
-		// 本机的 不死 U-Boot 处于「bad CRC -> 用内置默认环境」状态，其内置 bootargs 非空；
-		// U-Boot 的 fdt fixup 会把下面这段 **整段替换**，只把 bootargs-append 追加到末尾。
-		// 内置默认命令行实测为：
-		//   console=ttyMSM0,115200n8 ubi.mtd=rootfs root=mtd:ubi_rootfs rootfstype=squashfs rootwait
-		// 其中只有 ubi.mtd 的分区名是错的：本机 SMEM 分区表里 UBI 分区叫 **fs**（不是 rootfs），
-		// 真机日志实证 `UBI error: cannot open mtd rootfs, error -2` -> UBI 不 attach -> 根永远等不到。
-		// root=mtd:ubi_rootfs 是 QSDK 基线内核原生支持的「按 UBI 卷名挂根」写法，保留；不要再改成
-		// /dev/ubiblock0_1（ubiblock 默认不自动建块设备，会卡在 Waiting for root device）。
-		// 下面这段写成完整、自洽的一套，仅作「U-Boot 环境被清空」时的保底（此时它才会被用上）。
-		bootargs = "console=ttyMSM0,115200n8 ubi.mtd=fs root=mtd:ubi_rootfs rootfstype=squashfs rootwait";
+		// 本机的不死 U-Boot 处于「bad CRC -> 用内置默认环境」状态，其内置 bootargs 非空。
+		// 实测最终命令行是「三段拼接」（不是整段替换）：
+		//   setenv bootargs（若有）+ 下面的 chosen bootargs + chosen bootargs-append，
+		// 同名参数后到者为准。三段都缺省分区解析器时无论写什么名字都打不开（见下）。
+		//
+		// 真正的卡点（2026-12-14 11:54 真机日志实证）不是分区名，而是 32 位内核没编
+		// CONFIG_MTD_QCOMSMEM_PARTS：NAND 整片识别正常却不建任何分区，ubi.mtd=1 报 -19、
+		// ubi.mtd=rootfs 报 -2。把该符号打开后，内核读 SMEM 分区表建出标准分区，
+		// UBI 分区名就是 **rootfs**（与 U-Boot 内置默认一致），早前「名字是 fs」的判断作废。
+		// root=mtd:ubi_rootfs 是 QSDK 基线内核原生的「按 UBI 卷名挂根」写法，保留；
+		// 不要再改成 /dev/ubiblock0_1（ubiblock 默认不自动建块设备，会卡在 Waiting for root device）。
+		// 下面这段写成完整、自洽的一套，作「U-Boot 环境被清空」时的保底。
+		bootargs = "console=ttyMSM0,115200n8 ubi.mtd=rootfs root=mtd:ubi_rootfs rootfstype=squashfs rootwait";
 
-		// 追加段：U-Boot 唯一保证拼在命令行末尾的一段（实测 swiotlb/coherent_pool 就是从这里进的）。
-		// 用正确的分区名 ubi.mtd=fs 覆盖内置默认里错误的 ubi.mtd=rootfs；内核会先按 rootfs 报一行
-		// error -2，再按 fs 成功 attach，该报错无害。root 不在这里覆盖，沿用内置的 mtd:ubi_rootfs。
+		// 追加段：实测 swiotlb/coherent_pool 从这里进命令行。分区名用 rootfs（标准名）。
+		// root 不在这里另写，避免与主段出现两个 root= 造成「后到者覆盖」的歧义。
 		// earlycon（走 stdout-path）/ignore_loglevel 只影响日志可见度，不改变功能。
-		bootargs-append = " swiotlb=1 coherent_pool=2M ubi.mtd=fs earlycon ignore_loglevel";
+		bootargs-append = " swiotlb=1 coherent_pool=2M earlycon ignore_loglevel";
 	};
 };
 

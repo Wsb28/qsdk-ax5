@@ -444,3 +444,58 @@
 - 想彻底去掉那行无害报错，可在 U-Boot 里
   `setenv bootargs 'console=ttyMSM0,115200n8 ubi.mtd=fs root=mtd:ubi_rootfs rootfstype=squashfs rootwait'`
   后 `saveenv`（顺带修掉 bad CRC）；不改也能正常启动。
+
+> **本节（第十三节）结论作废。** 见第十四节：`ubi.mtd=1` 同样失败（error -19），证明
+> 根本不是分区名问题，而是 32 位内核没编 SMEM 分区解析器、一个 MTD 分区都没建出来。
+
+---
+
+### 十四、NAND 整片识别但无任何分区：32 位缺 `CONFIG_MTD_QCOMSMEM_PARTS`（第十三节作废）
+
+2026-12-14 11:54 按第十三节建议做「零成本验证」（`ubi.mtd=1` 按编号 attach），新日志把
+「分区名是 fs」彻底证伪，定位到真正根因：**32 位内核只认出整片 NAND，没有建任何 MTD 分区。**
+
+**实证根因（逐行）**
+
+- NAND 控制器与芯片正常：`[0.577] nand: ESMT GD9FS1G8F2A`、`128 MiB, SLC, erase 128KiB,
+  page 2048`，说明 DTS 里 `qpic_nand` / `nand@0` 的 ECC 与总线参数都生效了。
+- 但这行之后**没有** `N parser partitions found` / `Creating N MTD partitions` 任何一条。
+- 命令行 `ubi.mtd=1 root=mtd:ubi_rootfs ...`（按**编号**）→
+  `[1.325] UBI error: cannot open mtd 1, error -19`（`-19` = `ENODEV`，mtd1 这个编号根本不存在）；
+  设备树追加段又带来 `ubi.mtd=rootfs`（按**名字**）→
+  `[1.330] UBI error: cannot open mtd rootfs, error -2`（`-2` = `ENOENT`）。
+  编号、名字两条路都打不开，只能是分区层不存在，与「分区名叫什么」无关。
+- U-Boot 侧却是好的：启动即打印 `smem ram ptable found: ver: 2 len: 4`，且能
+  `ubi0: attached mtd1 ... 3 user volume`（kernel / ubi_rootfs / rootfs_data）。即 SMEM 分区表
+  数据由固件放在共享内存里、U-Boot 读得到；缺的是**内核侧**去解析它的驱动。
+
+**缺的驱动**
+
+- DTS 节点在：`partitions { compatible = "qcom,smem-part"; };`（ipq6000-xiaomi.dtsi）。
+- 对应解析器是 `drivers/mtd/parsers/qcomsmempart.c`，开关 **`CONFIG_MTD_QCOMSMEM_PARTS`**，
+  运行时 `qcom_smem_get(SMEM_APPS, SMEM_AARM_PARTITION_TABLE)` 读分区表。
+- 依赖链：`MTD_QCOMSMEM_PARTS` → `QCOM_SMEM` → `QCOM_SCM`（后两者由 select 自动带上）。
+- arm64 默认开；32 位的 `generic/config-5.4` / `ipq60xx/config-5.4` 没开，于是 `qcom,smem-part`
+  无人解析——有整片 NAND、无分区、无 mtd0/mtd1，UBI 无论写 `rootfs`、`fs` 还是 `1` 都打不开。
+  与定时器那次同源：又一个 arm64 默认带、32 位要显式开的平台符号。
+
+**本仓最终处理**
+
+- `ipq60xx_32/config-default` 显式 `CONFIG_MTD_QCOMSMEM_PARTS=y`（QCOM_SMEM/QCOM_SCM 经
+  select 自动满足，校验脚本会一并断言，防被别处关掉）。
+- `ipq6018-ax5.dts` 的 `bootargs` 与 `bootargs-append` 分区名**改回标准 `rootfs`**（删掉 fs）；
+  追加段不再重复 `ubi.mtd`，也不另写 `root=`，避免三段拼接里两个 `root=` 互相覆盖。
+- 命令行拼接机制也在此更正：实测最终命令行是
+  「`setenv bootargs` + chosen `bootargs` + chosen `bootargs-append`」三段拼接、同名参数后到者为准，
+  **不是**早前说的「环境变量整段替换」。
+- `verify-kernel-config.sh`：根挂载节新增 `MTD_QCOMSMEM_PARTS / QCOM_SMEM / QCOM_SCM` 三项
+  `check_on`；设备树 bootargs 断言从「含 `ubi.mtd=fs` 才 OK」改为「主 bootargs 含
+  `ubi.mtd=rootfs` 才 OK」。
+
+**真机验收**
+
+- 重编刷机（这次必须重编，加的是内建驱动，无法靠 setenv 绕过）后，`nand: GD9FS1G8F2A` 之后
+  应出现 `5 qcomsmem partitions found` 与 `Creating 5 MTD partitions on ...`，列出
+  `0x...: "0:ART" / "0:appsblenv" / ... "rootfs"` 等；随后 `UBI: attaching mtd?`、
+  `attached`、挂 `ubi_rootfs`，进入 userspace，不再 `Waiting for root device`。
+- 进系统后 `cat /proc/mtd` 应能看到多个分区、`cat /proc/cmdline` 含 `ubi.mtd=rootfs`。
