@@ -346,3 +346,21 @@ CONFIG_MTD_QCOM_SMEM_PARTS=y
 #   * FASTMAP 当前未开（=n），不触发互斥；
 #   * 是 BOOT 必需项，必须内建 =y（不能编成模块）。
 CONFIG_MTD_UBI_BLOCK=y
+
+# --- 阶段二：QSDK 专有无线栈（qca-wifi / cnss2）的内核侧开关（2026-12-15）---
+# 结论来自对三处事实的核对，不是照搬：
+#   1) 板级 DTS（overlay 的 ipq6018-ax5.dts）已 #include 基线树自带的
+#      arch/arm64/boot/dts/qcom/ipq6018.dtsi —— 无线节点（q6v5_wcss / wifi0 /
+#      wcss-smp2p / rpm-glink）与内存预留（q6_region / q6_etr_region）都在其中，
+#      且 wifi0 默认 status="ok"。「设备树里缺无线节点」并不成立。
+#   2) wifi0 走 cnss2（qca-wifi 私有栈）还是 ath11k，由编译期的 __CNSS2__ 宏决定：
+#      定义时 wifi0 带 mem-region + qcom,bdf-addr/qcom,caldb-addr/qcom,caldb-size
+#      （cnss2 需要的属性，取值与 Nwrt 固件一致）；未定义时只给 memory-region（ath11k 用）。
+#      宏的开关在内核树 scripts/Makefile.lib：`ifeq ($(CONFIG_CNSS2),y) -> -D __CNSS2__`。
+#   3) config CNSS2 在 qca/src/linux-5.4/drivers/net/wireless/Kconfig 里真实存在，
+#      依赖仅 !(ARCH_IPQ40XX || ARCH_IPQ806x)，与 CONFIG_WLAN 取值无关；
+#      drivers/net/wireless/Makefile 里没有 obj-$(CONFIG_CNSS2)（cnss2 本体由
+#      nwrt-wifi 预编译包提供），故本符号只作「DTS 宏开关」，不触发内核源码编译。
+# 该符号在通用 / 目标配置里都没有条目（属 NEW），故按纪律写在本文件；
+# 取值与一棵「已实测能跑无线」的同源 32 位 QSDK 构建的最终内核 .config 一致。
+CONFIG_CNSS2=y

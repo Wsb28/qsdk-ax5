@@ -18,7 +18,7 @@
 | `seed-targets.config` | **目标种子**：把子目标落定为 32 位 `ipq60xx_32`。`build.sh` 在 `.config` 为空时自动写入，随后 `make defconfig` 会保留该选择 | 全部阶段（前置） |
 | `../overlay/target/linux/ipq60xx/ipq60xx_32/config-default` | **内核侧配置**（子目标 `config-default`，随 overlay 铺入）：**只**落定「只在 `ARCH=arm` 下可见、通用/目标配置里都没有值」的符号（`ARCH_MULTIPLATFORM`、`ARCH_MULTI_V7`、`CPU_V7`、`VFP`、`NEON`，以及 QSDK 私有符号）。**上游已写过的符号一律不要重复写** | 全部阶段（随 overlay） |
 | `diffconfig-stage1` | 无无线过渡件：32 位目标 + NAND/UBI + LuCI，并明确不开 ath11k / qca-wifi | 阶段一 |
-| `diffconfig-stage2`（待补） | 在 stage1 基础上打开 ath11k、IPQ6018 固件与 `board-2.bin`，并施加内存档位 | 阶段二 |
+| `diffconfig-stage2` | 在 stage1 基础上接入 **QSDK 专有无线栈**：`nwrt-wifi`（预编译整包）+ 内核树版 `kmod-cfg80211-linux` + NSS 核心 `kmod-qca-nss-drv`。**不切 ath11k、不用 backports** —— IPQ6000 的无线就是 QCA 私有栈，理由与匹配性核对见 `../README.md` 与 `../overlay/README.md` | 阶段二 |
 | `diffconfig-stage3`（待补） | 在 stage2 基础上接入 NSS 硬件加速与 CPU 调频 | 阶段三 |
 
 **必须先落定目标**：QSDK 的 `ipq60xx` 目标下有 `generic`（64 位，`CONFIG_ARM64=y`）与 `ipq60xx_32`（32 位，`cortex-a7`）两个子目标；空 `.config` 时 `make defconfig` 会默认落到 `generic`，编出的内核与固件架构不符。`seed-targets.config` 就是为这件事存在的。
@@ -27,7 +27,7 @@
 
 - QSDK 的 IPQ 目标是 **32 位**（`ipq60xx_32`，`ARCH=arm`、`cortex-a7`）。配置完成后 `build.sh` 会用 `CONFIG_TARGET_SUBTARGET="..."` 做硬校验，非 `ipq60xx_32` 直接失败。
 - 配置里不要混入本机路径（`CONFIG_TARGET_ROOTFS_...` 之类的绝对路径），否则他人拉取后无法复现。
-- 阶段二、三的差量，在首次编译跑通后再用源码树里的 `scripts/diffconfig.sh` 导出，避免提交未经构建验证的 `.config`。
+- 阶段二已给出 `diffconfig-stage2`（无线）；它**是阶段一的超集**，`build.sh` 只合并指定文件本身、不叠加 stage1，所以阶段一那些行必须在这里再写一遍。阶段三的差量在首次编译跑通后再用源码树里的 `scripts/diffconfig.sh` 导出，避免提交未经构建验证的 `.config`。
 - **别把两层配置搞混**：本目录的 `diffconfig-*` 改的是 OpenWrt 顶层 `.config`（目标、软件包、rootfs 形态）；
   内核选项由子目标的 `config-default` 负责（如 `ipq60xx_32/config-default`，见 `../overlay/README.md`）。
   内核 `syncconfig` 的交互式提问只认后者，往前者里塞内核符号**不生效**。

@@ -26,7 +26,10 @@
 
 ## 阶段 2：无线打通
 
-- [ ] `dmesg | grep -i ath11k` 无 firmware 加载失败
+- [ ] `nwrt-wifi` 整包校验通过（`apply-overlays.sh` 的 sha256 + 内容抽样断言不报错）
+- [ ] 无线模块能加载：`dmesg | grep -iE 'qca_ol|umac|wifi_3_0'` 里没有 `invalid module format`、没有 `Unknown symbol`
+      （这几颗的 vermagic 与依赖已在编译前核过，见 `troubleshooting.md` 第二十一节；这里验的是运行期）
+- [ ] `/lib/firmware/IPQ6018/` 下 `q6_fw.mdt` / `m3_fw.mdt` / `bdwlan.bin` 在位（包内自带，不依赖 UBI 上的 wifi_fw 卷）
 - [ ] `wlan0`（2.4G）与 `wlan1`（5G）都出现（`iw dev`）
 - [ ] 能扫描到周边 AP（`iw dev wlan0 scan | grep SSID`）
 - [ ] 能关联并拿到 DHCP，能 ping 通外网
@@ -56,6 +59,6 @@
 | --- | --- | --- |
 | 0 | 未开始 | 骨架已就绪，待首次完整构建 |
 | 1 | 草稿 | DTS 与镜像配方草稿已入 `overlay/`，未编译验证 |
-| 2 | 未开始 | 关键：DTS 缺无线节点 + ath11k 固件/校准 |
+| 2 | 进行中 | 路线已定 QSDK 原生 qca-wifi（预编译 `nwrt-wifi` 整包）；vermagic 与模块依赖已核对（见 `troubleshooting.md` 第二十一节），待首次编译 + 真机验证 |
 | 3 | 未开始 | — |
 | 4 | 未开始 | 参考 `openwrt-ipq60xx/openwrt-legacy`（已含 `redmi,ax5`） |

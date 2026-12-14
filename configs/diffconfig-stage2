@@ -1,0 +1,73 @@
+# configs/diffconfig-stage2
+#
+# 阶段二：在阶段一（能启动 / 能有线联网 / 能上进 LuCI）之上，接入 QSDK 专有
+#         无线栈（qca-wifi 私有二进制）。
+#
+# 路线（已定）：走 QSDK 原生 qca-wifi，**不切 ath11k、不用 backports**。
+#   IPQ6000 的无线本来就是 QCA 私有驱动栈；ath11k 是另一条完全不同的路
+#   （换 DTS、换固件放置方式、换板数据），与阶段一成果不兼容。
+#
+# 为什么是"预编译"：本基线没有 qca-wifi 驱动本体的源码（见
+#   overlay/package/network/services/nwrt-wifi/Makefile 头注释）。
+#
+# 与阶段一的关系：本文件是阶段一的**超集**（同目标、同 rootfs 形态、同 LuCI、
+#   同有线最小集）。build.sh 只合并本文件本身、不叠加 diffconfig-stage1，
+#   所以阶段一那些行必须在这里再写一遍。
+#
+# 用法：./scripts/build.sh --tree <QS源码树> --stage 2
+
+# --- 目标：32 位 ipq60xx_32（与种子一致，双保险）---
+CONFIG_TARGET_ipq60xx=y
+# CONFIG_TARGET_ipq60xx_generic is not set
+CONFIG_TARGET_ipq60xx_ipq60xx_32=y
+CONFIG_TARGET_ipq60xx_ipq60xx_32_Default=y
+
+# --- rootfs 形态：NAND + UBI（同阶段一）---
+CONFIG_TARGET_ROOTFS_SQUASHFS=y
+CONFIG_TARGET_ROOTFS_UBIFS=y
+CONFIG_TARGET_UBIFS_COMPRESSION_ZLIB=y
+CONFIG_TARGET_ROOTFS_UBIFS_FREE_SPACE_FIXUP=y
+
+# --- 管理面：LuCI（同阶段一）---
+CONFIG_PACKAGE_luci=y
+CONFIG_PACKAGE_luci-base=y
+CONFIG_PACKAGE_luci-mod-admin-full=y
+CONFIG_PACKAGE_luci-mod-network=y
+CONFIG_PACKAGE_luci-mod-status=y
+CONFIG_PACKAGE_luci-mod-system=y
+CONFIG_PACKAGE_luci-app-firewall=y
+CONFIG_PACKAGE_luci-app-opkg=y
+CONFIG_PACKAGE_luci-proto-ipv6=y
+CONFIG_PACKAGE_luci-proto-ppp=y
+CONFIG_PACKAGE_luci-theme-bootstrap=y
+CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+
+# --- 有线最小集（同阶段一）：无线出问题时机器仍能登录、仍有网口 ---
+CONFIG_PACKAGE_kmod-qca-nss-dp=y
+CONFIG_PACKAGE_kmod-qca-ssdk-nohnat=y
+
+# --- 阶段二：QSDK 专有无线栈 ---
+# 1) 无线栈本体（预编译 .ko + hostapd/wpa_supplicant + IPQ6018 固件）
+CONFIG_PACKAGE_nwrt-wifi=y
+
+# 2) cfg80211 走"内核树版"：从 qca/src/linux-5.4/net/wireless 现编 cfg80211.ko，
+#    与本内核同源，vermagic 与包内 qca_ol/umac/qdf 完全一致。
+#    定义处：package/kernel/linux/modules/wireless.mk（KernelPackage/cfg80211-linux）
+CONFIG_PACKAGE_kmod-cfg80211-linux=y
+
+# 3) NSS 核心：umac / qca_ol / wifi_3_0 三颗模块的 depends 里都写着 qca-nss-drv，
+#    缺它这几颗都 insmod 不进去。
+#    定义处：qca/feeds/nss-host/qca-nss-drv
+CONFIG_PACKAGE_kmod-qca-nss-drv=y
+
+# --- 明确不开的路（避免与上面的内核树版 cfg80211 抢 CONFIG_CFG80211）---
+# backports 版无线栈：本路线不用
+# CONFIG_PACKAGE_kmod-cfg80211 is not set
+# CONFIG_PACKAGE_kmod-mac80211 is not set
+# 主线 ath 栈：阶段二不走
+# CONFIG_PACKAGE_kmod-ath11k is not set
+# CONFIG_PACKAGE_kmod-ath12k is not set
+# QSDK 源码版 qca-wifi：本基线没有对应源码，选中只会编不出来
+# CONFIG_PACKAGE_kmod-qca-wifi-unified-profile is not set
+# CONFIG_PACKAGE_kmod-qca-wifi-lowmem-profile is not set
+# CONFIG_PACKAGE_kmod-qca-wifi-flash_16mb-profile is not set

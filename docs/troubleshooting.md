@@ -7,7 +7,7 @@
 1. **驱动是否编入**：`ls /lib/modules/$(uname -r)/ | grep ath11k` 或 `dmesg | grep -i ath11k`。
    若模块在但报 `failed to load firmware`，是第 2 步。
 2. **固件与校准**：确认 `/lib/firmware/IPQ6018/hw1.0/` 下有 `firmware-2.bin` 等，且 `board-2.bin` 里的板级条目匹配本机（`ath11k` 的 `qmi-board-id` / `bus` 与 DTS 的 `qcom,ath11k-calibration-variant` 对应）。
-3. **DTS 无线节点**：`ipq6018-ax5.dts` 目前**不含** WCSS / Q6 / wifi 节点，属已知缺口（见文件头 TODO）。缺节点时驱动无法 attach 射频。
+3. **DTS 无线节点**：**已不是缺口**（2026-12-15 订正，见 `ipq6018-ax5.dts` 文件头 NOTE）。无线节点由基线树自带的 `ipq6018.dtsi` 提供——`q6v5_wcss`(remoteproc@cd00000)、`wifi0: wifi@c000000`（默认 `status="ok"`）、`wcss-smp2p`、`rpm-glink`，以及 `reserved-memory` 里的 `q6_region`/`q6_etr_region`；板级 DTS 通过 `#include` 继承即可，本身不另写这些节点。真正要开的开关是内核符号 **`CONFIG_CNSS2=y`**：它经 `scripts/Makefile.lib` 注入 `-D __CNSS2__`，令 `wifi0` 带上 cnss2 私有栈需要的 `mem-region` + `qcom,bdf-addr`/`qcom,caldb-addr`/`qcom,caldb-size`；不开则只给 ath11k 用的 `memory-region`。该符号已在 `ipq60xx_32/config-default` 落定。
 4. **内存档位**：256MB 机上若不限制 Q6/NSS 预留，可能起不来或起来就 OOM。
 
 ## 二、DTS 落地前的核对清单
@@ -832,4 +832,95 @@ PHY 驱动正常时与固件无关（本次换线后即 1.0 Gbps）。
 **阶段 1 尚未覆盖、留待后续**：
 
 - `sysupgrade.bin` 的 LuCI 在线升级与配置保留（需补 `lib/upgrade/platform.sh`，按 kernel/rootfs/rootfs_data 三卷刷写）。
-- 无线（阶段 2）：ath11k + IPQ6018 固件 + `board-2.bin`（含 Redmi-AX5 variant BDF）或 QSDK 原生 qca-wifi 栈，二选一。
+- 无线（阶段 2）：已选 **QSDK 原生 qca-wifi 栈**（预编译 `nwrt-wifi` 整包），核对过程与坑见第二十一节；ath11k 只留给第二目标（换基到主线 6.x）。
+
+---
+
+## 二十一、阶段 2 走预编译无线栈：可行性核对与易踩的坑（2026-12-15）
+
+阶段 2 的目标是让 AX5 出 `wlan0` / `wlan1`。路线定为 QSDK 原生 qca-wifi（不切 ath11k），
+而驱动本体没有源码，只能整包引用上游编好的二进制。下面是把这件事核到"能不能加载"的过程，
+以及一路容易踩空的地方。
+
+### 21.1 三个"看着像、其实不是"的地方
+
+**（1）`include/kernel-version.mk` 里的 `.86` 不是本基线内核版本。**
+那份文件写着 `LINUX_VERSION-5.4 = .86`，很容易据此判定"内核是 5.4.86，与 5.4.213 的预编译模块
+不匹配、方案不成立"。实际不是：`target/linux/ipq60xx/Makefile` 在
+`CONFIG_EXTERNAL_KERNEL_TREE` 非空时，会用 `sed` 从**外部内核树** `qca/src/linux-5.4/Makefile`
+读 `VERSION` / `PATCHLEVEL` / `SUBLEVEL` 重算 `LINUX_VERSION`，`kernel-version.mk` 里那个值不参与。
+内核树实测 `5.4.213`，所以模块目录就是 `/lib/modules/5.4.213/`，与包内路径一致。
+
+**（2）`package/kernel/` 下找不到 `kmod-cfg80211-linux`，不等于它不存在。**
+它在 `package/kernel/linux/modules/wireless.mk` 里（`KernelPackage/cfg80211-linux`），
+`FILES:=$(LINUX_DIR)/net/wireless/cfg80211.ko` —— 是**从内核树现编**的那份，不是 backports。
+`package/kernel/mac80211/` 与 `qca/feeds/wlan-open/mac80211/` 里的 `KernelPackage/cfg80211`
+才是 backports 版（包名 `kmod-cfg80211`），两者都写 `CONFIG_CFG80211`，**不能同时开**。
+
+**（3）`feeds.conf` 里写了 `src-link wlan ../qca/feeds/wlan`，不代表那个 feed 存在。**
+本树 `qca/feeds/` 下有 `wlan-open` / `wlan-hostapd` / `wlan-iw` / `wlan_utils`，**没有 `wlan`**；
+`qca/src/qca-wifi/` 下也只有 `telemetry_agent/` 一个子目录。这正是不走源码、走预编译的原因。
+
+### 21.2 vermagic 六项逐一对上才能 `insmod`
+
+`insmod` 报 `invalid module format` 时，`dmesg` 会打印期望与实际两串 vermagic。本项目两串是：
+
+```
+vermagic=5.4.213 SMP preempt mod_unload ARMv7 p2v8
+```
+
+| 项 | 来源 | 本基线取值 |
+| --- | --- | --- |
+| `5.4.213` | 外部内核树 `Makefile` | 5.4.213 |
+| `SMP` | `target/linux/ipq60xx/config-5.4`：`CONFIG_SMP=y` | 有 |
+| `preempt` | 同上：`CONFIG_PREEMPT=y` | 有 |
+| `mod_unload` | 未开 `MODULE_FORCE_UNLOAD` | 有 |
+| `ARMv7` | 子目标 `ipq60xx_32`（`ARCH=arm` / cortex-a7） | 有 |
+| `p2v8` | ARMv7 缺省 | 有 |
+
+任何一项不同都会失败，且症状一模一样（`invalid module format`）。其中最容易出错的是
+`SMP` / `preempt`：若为省内存把内核转成单核、或改成非抢占，模块立刻加载不了。
+
+### 21.3 依赖不是"能加载"就够：核心模块都拽着 NSS 和 cfg80211
+
+读包内 `.ko` 里 `depends=` 字段（比 `modinfo` 更直接，`.ko` 自带）：
+
+```
+qdf.ko        -> cfg80211
+umac.ko       -> qdf,cfg80211,qca-nss-drv,mem_manager
+qca_ol.ko     -> umac,qdf,ipq_cnss2,qca-nss-drv,mem_manager,cfg80211
+wifi_3_0.ko   -> qca_ol,qdf,qca-nss-drv,umac,cfg80211
+```
+
+→ `kmod-cfg80211-linux` 与 `kmod-qca-nss-drv` 缺一不可。漏掉 `kmod-qca-nss-drv` 时，
+`qdf` / `mem_manager` 看着是加载成功的，而 `qca_ol` / `umac` / `wifi_3_0` 全进不去，
+很容易误判成"包坏了"。
+
+### 21.4 固件不放单独 UBI 卷，靠 rootfs 自带的 `/lib/firmware/IPQ6018/`
+
+包里的 `/etc/init.d/wifi_fw_mount` 是 QSDK 那套"wifi 固件单独一个 UBI 卷"的写法：去
+`find_mtd_part wifi_fw`，找到就 `ubiattach` 挂载，再把卷里的文件软链到
+`/lib/firmware/IPQ6018/WIFI_FW/`。本仓的 UBI 只有 `kernel` / `ubi_rootfs` / `rootfs_data`
+三个卷，这一支会找不到卷、原路返回。**不影响**——预编译包本身就把固件打在 rootfs 的
+`/lib/firmware/IPQ6018/` 下（`q6_fw.*`、`m3_fw.*`、`bdwlan.*`、`regdb.bin`）。
+日志里出现 `wifi_fw` 相关的 `ubiattach` 报错、或 `WIFI_FW` 路径下 `ln` 失败，属这条支路的
+正常表现，不是故障。
+
+### 21.5 整包入库 + sha256 卡死
+
+`rootfs.tgz` 是 10 MB 的二进制 tar，从上游原样引进。它被 Git 做换行转换、传输截断，或被人换成
+另一个包，都不该继续往下编——一路走到真机才看到 `invalid module format` 的代价太高。
+`scripts/apply-overlays.sh` 因此加了两道：先按 sha256 卡死
+（`602a3a2f70ad6b8cc9665e25894d9c4f793cc1656c9c7a6d95681b35c7259646`），
+再断言包内 `.ko` / 固件 / 用户态工具在位。另加根 `.gitattributes` 把二进制扩展名标成 `binary`。
+
+### 21.6 配错了会怎么表现（便于对照日志）
+
+| 现象 | 大概率原因 |
+| --- | --- |
+| `insmod: invalid module format`，dmesg 里有期望 vermagic | 内核版本 / `SMP` / `preempt` 与包不匹配（21.2） |
+| `qdf` / `mem_manager` 成功，`qca_ol` / `umac` / `wifi_3_0` 失败 | 缺 `kmod-qca-nss-drv`（21.3） |
+| `qdf` 都失败，报 `Unknown symbol ... cfg80211_*` | 缺 `kmod-cfg80211-linux`，或 `CONFIG_CFG80211` 被内建而不是模块 |
+| 模块都在，却没有 `wlan0` / `wlan1` | 查 `/lib/firmware/IPQ6018/` 是否在位；用 `cfg80211tool` 枚举 radio |
+| `ubiattach` 报错、`WIFI_FW` 下 `ln` 失败 | 21.4 的正常表现，不是故障 |
+

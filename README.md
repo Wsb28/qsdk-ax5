@@ -71,11 +71,26 @@
 
 1. **阶段 0 基线与环境**：拉基线、装依赖、先跑通一次参考机型的完整编译。
 2. **阶段 1 设备适配 + 过渡件**：补 DTS 与镜像配方，先出一个**关无线**、能启动能上网的精简件（保底与排障基线）。**✅ 已完成（2026-12-15）**，真机证据见 `docs/troubleshooting.md` 第二十节。
-3. **阶段 2 无线打通**：开 ath11k、装 IPQ6018 固件与 `board-2.bin`、补 DTS 无线节点、施加 256MB 内存档位。
+3. **阶段 2 无线打通**：接入 **QSDK 专有无线栈**（预编译 `nwrt-wifi` 整包 + 内核树版 `kmod-cfg80211-linux` + NSS 核心 `kmod-qca-nss-drv`），目标是出现 `wlan0` / `wlan1` 且能扫描。**不走 ath11k**，理由见本节末。
 4. **阶段 3 性能与稳定性**：NSS 硬件加速、CPU 调频、24 小时稳定性。
 5. **阶段 4 内核 6.x**：换基到 `qualcommax/ipq60xx`，复用 DTS 与校准文件。
 
 > 之所以先出无无线过渡件，不是内存不够，而是把「内核 / 分区 / DTS 是否正确」与「无线是否配好」两个变量分开——一次只改一个。
+
+**阶段 2 为什么走 QSDK 原生 qca-wifi、而不是 ath11k：**
+
+- IPQ6000 的无线本来就是 QCA 私有驱动栈（`qca_ol` / `umac` / `qdf`），现用固件也是这一套；
+  改走 ath11k 等于同时换驱动、换固件放置方式、换板数据，与阶段一成果不兼容。
+- 本基线的 qca-wifi **驱动本体没有源码**：`qca/src/qca-wifi/` 下只有一个 `telemetry_agent/`，
+  `feeds.conf` 里 `src-link wlan ../qca/feeds/wlan` 指向的目录在树里也不存在。驱动编不出来，
+  所以走**预编译二进制包**——把上游 `xmb505/ax5-32bit-wrt` 的 `nwrt-wifi` 整包原样引用进来
+  （8 颗 .ko + hostapd / wpa_supplicant + IPQ6018 固件），性质等同于厂商固件直接带射频固件
+  二进制（先例：斐讯 K3 直接用 `brcmfmac4366c-pcie.bin`）。
+- 可加载性已逐项核过，不是"大概能行"：包内 .ko 的 vermagic 实测为
+  `5.4.213 SMP preempt mod_unload ARMv7 p2v8`，与本基线（内核树 5.4.213、
+  `CONFIG_SMP=y`、`CONFIG_PREEMPT=y`、32 位子目标 `ipq60xx_32` 即 ARMv7）**逐字一致**，
+  可直接 `insmod`。注意 `include/kernel-version.mk` 里那个 `LINUX_VERSION-5.4 = .86` 会误导人：
+  `target/linux/ipq60xx/Makefile` 会从外部内核树重算 `LINUX_VERSION`，实际是 `5.4.213`。
 
 ---
 
@@ -87,7 +102,7 @@ qsdk-ax5/
 ├── configs/                  可复现构建配置（defconfig / diffconfig）
 ├── docs/                     验收清单、排障记录
 ├── files/                    板级校准、无线固件、init 脚本（二进制不入库，见其中 README）
-├── overlay/                  对基线的覆盖文件（DTS、镜像配方），由 apply-overlays.sh 铺进源码树
+├── overlay/                  对基线的覆盖文件（DTS、镜像配方；阶段二另在此新增 nwrt-wifi 预编译无线栈包）
 ├── patches/                  对基线的补丁（按主题编号）
 └── scripts/                  拉基线、铺 overlay（含设备树与 SMEM 分区解析器登记、内核 NEW 符号自动落定）、构建、收产物
 ```
@@ -118,6 +133,10 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
 #    再以 defconfig 为底合并 configs/diffconfig-stage1；子目标不对会直接失败。
 ./scripts/build.sh --tree ../qsdk --stage 1
 
+# 4b. 阶段 2：接入 QSDK 专有无线栈（预编译）
+#     与阶段 1 同一套目标 / rootfs / LuCI，另加 nwrt-wifi + kmod-cfg80211-linux + kmod-qca-nss-drv。
+./scripts/build.sh --tree ../qsdk --stage 2
+
 # 5. 收集产物
 ./scripts/collect-artifacts.sh --tree ../qsdk --out ./out
 ```
@@ -144,7 +163,7 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
   - ✅ 不死 U-Boot 刷 `factory.ubi` 完整启动进 LuCI（Redmi AX5，ARMv7，5.4.213，可用内存约 160/212 MB）。
   - ✅ 1WAN+3LAN 正常，LAN 桥 br-lan=eth0/eth1/eth2，真机链路协商到 **1.0 Gbps**。
   - ⏳ `sysupgrade.bin` 在 LuCI 内升级并保留配置：尚未验证（仓内暂无 `lib/upgrade/platform.sh`，计划随阶段 2 一并补，误写卷有变砖风险，验证前只用不死 U-Boot 刷 `factory.ubi`）。
-- 阶段 2：出现 `wlan0` / `wlan1`，能扫描、关联、拿 DHCP、访问外网；5G 可用。
+- 阶段 2：出现 `wlan0` / `wlan1`，能扫描、关联、拿 DHCP、访问外网；5G 可用。（阶段 2 的首次验证先只看「接口出现 + 能扫描」，关联与外网串到下一步，仍是一次只改一个变量。）
 
 ---
 
@@ -152,7 +171,11 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
 
 - `overlay/` 下的 DTS 草稿参考自 `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支，GPL-2.0-or-later），并做了整理与注释，**仍需与所选基线树的 dtsi 逐项核对**。
 - 基线 QSDK 与各参考库的许可各自从其声明。
-- 本仓只做设备适配与构建编排，不分发基线的二进制或闭源组件。
+- `overlay/package/network/services/nwrt-wifi/files/rootfs.tgz` 是 **Qualcomm 专有的 qca-wifi 无线栈二进制**
+  （内核模块 + 用户态 + 固件），原样引用自 `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支）的同名文件，
+  本仓未改其中任何字节。它**只在编译期落进本地 rootfs**，供个人机器移植使用；
+  请勿再分发该文件或含它的固件。
+- 本仓其余部分只做设备适配与构建编排，不分发基线的二进制或闭源组件。
 
 ---
 

@@ -44,6 +44,15 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
 
 命令行等价：`gh workflow run build-full.yml -f variant=primary -f stage=1`
 
+阶段 2（无线：QSDK 专有栈，预编译 `nwrt-wifi` 整包）等价于：
+
+```sh
+gh workflow run build-full.yml -f variant=primary -f stage=2
+```
+
+`build.sh --stage 2` 会自动选用 `configs/diffconfig-stage2`（该文件是阶段一的超集，已含阶段一
+全部内容，不会被叠加）。
+
 ---
 
 ## 三、工作流做了什么

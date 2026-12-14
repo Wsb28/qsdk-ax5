@@ -17,9 +17,14 @@
 // only bootargs-append in the xiaomi dtsi). The append covers UBI coherent_pool
 // additions; the main bootargs covers console=, rootwait, init=.
 //
-// TODO(阶段二 / Wi-Fi)：本 DTS 目前 **不含 ath11k 无线节点**（WCSS / Q6 远程处理器、
-// wifi 节点、供电与时钟、qcom,ath11k-calibration-variant）。这是「编出来没有无线」的
-// 直接原因之一，阶段二需在此补齐；参考基线树中其他 ipq6018 板级 DTS 的无线节点写法。
+// NOTE(阶段二 / Wi-Fi，2026-12-15 订正)：本 DTS 本身**不**另写无线节点——它们由上面
+// #include 的基线树自带 ipq6018.dtsi 提供：q6v5_wcss(remoteproc@cd00000)、
+// wifi0: wifi@c000000（默认 status="ok"，无需板级覆写）、wcss: wcss-smp2p、rpm_glink，
+// 以及 reserved-memory 里的 q6_region / q6_etr_region；板级保持 include 关系即可。
+// wifi0 的属性形态由编译期 __CNSS2__ 宏决定：定义时给 cnss2 私有栈要的
+// mem-region + qcom,bdf-addr/qcom,caldb-addr/qcom,caldb-size；未定义时给 ath11k 用的
+// memory-region。该宏由内核符号 CONFIG_CNSS2=y 打开（见内核树 scripts/Makefile.lib），
+// 已在子目标 ipq60xx_32/config-default 落定。
 //
 // 来源：本文件整理自 xmb505/ax5-32bit-wrt（Redmi-AX5 分支），仍未在真机上编译验证。
 
