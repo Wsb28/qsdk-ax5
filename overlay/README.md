@@ -1,7 +1,8 @@
 # overlay/
 
 对基线的**整文件覆盖**。`scripts/apply-overlays.sh` 会把本目录按同名路径 `rsync` 进源码树，
-铺完再调用 `scripts/patch-vendor-tree.sh` 做内核树里的设备树定点登记，
+铺完再调用 `scripts/patch-vendor-tree.sh` 做内核树里的两处定点登记
+（设备树 dtb 列表 + SMEM 分区解析器），
 并调用 `scripts/patch-kernel-config-stage.sh` 给内核配置阶段插入「NEW 符号自动落定」。
 
 ## 铺设规则
@@ -29,15 +30,23 @@
 | --- | --- | --- |
 | `qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts` | 新增 | AX5 主设备树：以太网 1WAN+3LAN、QCA8075 PHY、pinctrl、NAND、USB3。32 位构建也用它。 |
 | `qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi` | 新增 | 小米私有 LED / 按键 / aliases（MAC 指向）/ NAND 分区。 |
+| `qca/src/linux-5.4/drivers/mtd/parsers/qcom_smem_part.c` | 新增 | QCA 的 SMEM 分区解析器，**未改一行**（取自基线自带的 `target/linux/ipq806x/patches-4.14/0031-mtd-add-SMEM-parser-for-QCOM-platforms.patch`）。32 位内核缺它就「整片 NAND 认得出、一个分区都不建」（`ubi.mtd=1` 报 -19、`ubi.mtd=rootfs` 报 -2，卡 Waiting for root device）；**光铺源文件没用**，`patch-vendor-tree.sh` 还会把它登记进同目录的 `Kconfig` 与 `Makefile`。 |
 | `qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts` | 新增 | 32 位（`ARCH=arm`）跳板：`#include <arm64/qcom/ipq6018-ax5.dts>` + 同目录 `ipq6018.dtsi`。写法对齐基线自带的 32 位跳板。 |
 | `target/linux/ipq60xx/ipq60xx_32/config-default` | **覆盖** | 32 位内核配置：**只**补「arm 侧才可见、上游通用/目标配置里都没有值」的符号（`ARCH_MULTIPLATFORM`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON`，以及 QSDK 私有符号）。**上游已有的符号一律不写**——写了不但冗余，还可能把上游取值改掉、或平白展开菜单引出 (NEW)。反面例子：补 `CONFIG_VT=y` 会把通用配置的 `# CONFIG_VT is not set` 翻成打开，在 `CONFIG_EXPERT=y` 下多出 `CONSOLE_TRANSLATIONS` 这个 NEW，syncconfig 直接中止。 |
 | `target/linux/ipq60xx/image/ubinize-ipq60xx_32.cfg` | 新增 | UBI 卷布局：`kernel` / `ubi_rootfs` / `rootfs_data`(autoresize)。 |
 | `target/linux/ipq60xx/image/Makefile` | **覆盖** | 比基线多 11 行：为 AX5 生成 `fit-ax5-nand.itb` 与 `*-squashfs-factory.ubi`。 |
 | `scripts/mkits.sh` | **覆盖** | 比基线多一行：让 `-c` 生效，FIT 的 configuration 节点名成为 `config@cp03-c1`。基线把 `-c` 解析进 `CONFIGDEF` 后从未使用，`include/image.mk` 传的配置名全落空、只剩 `config@1`；红米 AX5 的 U-Boot（高通 `config_select`）按板名挑 `/configurations` 节点，挑不到就报 `Config not available` 停在命令行。详见 `docs/troubleshooting.md` 第七节。 |
 
-配套的定点登记（`scripts/patch-vendor-tree.sh`）：把 `ipq6018-ax5.dtb` 加进内核树
-`arch/arm/boot/dts/Makefile` 的 `dtb-$(CONFIG_ARCH_QCOM)` 列表。32 位构建的 `KERNELNAME`
-含 `dtbs`，设备树由内核按该列表编进 `DTS_DIR`(=`arch/arm/boot/dts`)，镜像配方再从那里取 dtb。
+配套的定点登记（`scripts/patch-vendor-tree.sh`）做两件事：
+
+1. 把 `ipq6018-ax5.dtb` 加进内核树 `arch/arm/boot/dts/Makefile` 的 `dtb-$(CONFIG_ARCH_QCOM)`
+   列表。32 位构建的 `KERNELNAME` 含 `dtbs`，设备树由内核按该列表编进
+   `DTS_DIR`(=`arch/arm/boot/dts`)，镜像配方再从那里取 dtb。
+2. 把 `drivers/mtd/parsers/qcom_smem_part.c` 接进同目录的 `Kconfig`（末尾追加
+   `config MTD_QCOM_SMEM_PARTS`，追加前先自检 `if/endif`、`menu/endmenu` 配平）与 `Makefile`
+   （在 `routerbootpart.o` 那行之后插一行 obj）。**只把源文件拷进去而不登记这两处，解析器不会进编译**；
+   真机上就表现为「NAND 整片认得出、一个 MTD 分区都不建」，UBI 无从 attach。两处都定点、幂等、
+   锚点缺失即报错退出、落盘前自检行数与出现次数（内核树里的文件不能整份覆盖）。
 
 登记**不要求脚本有可执行位**：`apply-overlays.sh` 按存在性判定、用 `bash` 显式解释执行。
 GitHub 网页上传或某些检出方式会丢可执行位，早前用 `[ -x ... ]` 判定会**静默跳过**登记，
@@ -73,10 +82,12 @@ syncconfig 一碰到「可见但无值」的符号就 `(NEW) aborted!`，且**�
 ## 来源
 
 DTS 与 dtsi 参考自 `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支，`GPL-2.0-or-later OR MIT`），
+`drivers/mtd/parsers/qcom_smem_part.c` 取自基线自带的 ipq806x 4.14 补丁（QCA 原版，未改一行，许可随内核树），
 做了整理与注释补充。**候选草稿，未经真机编译验证**，落地前必须与本仓所选基线的
 `ipq6018.dtsi` / `ipq6018-cpr-regulator.dtsi` 等逐项核对（见 `docs/troubleshooting.md`）。
 
 ## 待办
 
 - 阶段二在 DTS 里补 ath11k 无线相关节点（WCSS / Q6 远程处理器 / `wifi` / 供电与时钟 / `qcom,ath11k-calibration-variant`）。
-- 核对 NAND 分区定义是否与大分区 MIBIB 完全一致。
+- 核对 NAND 分区的粗粒度与大分区 MIBIB 一致；`partitions` 节点的 `compatible` 必须始终是
+  `qcom,smem`（与解析器 `of_match_table` 逐字一致，改了就是一个分区都不建）。

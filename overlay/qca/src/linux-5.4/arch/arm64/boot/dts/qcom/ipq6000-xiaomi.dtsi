@@ -94,7 +94,15 @@
 		nand-bus-width = <8>;
 
 		partitions {
-			compatible = "qcom,smem-part";
+			// 这个字符串必须与内核侧解析器的 of_match_table **逐字一致**。
+			// 匹配链：mtd_device_register()（宏）-> mtd_device_parse_register(types=NULL)
+			//   -> parse_mtd_partitions() 只默认试 cmdlinepart / ofpart
+			//   -> ofpart 取本节点的 compatible 去查各解析器的 of_match_table。
+			// 本基线内核树里可用的是 QCA 自家的 SMEM 分区解析器（overlay 铺入的
+			// drivers/mtd/parsers/qcom_smem_part.c），它只声明 "qcom,smem"。
+			// 早前照抄的 "qcom,smem-part" 是 mainline 那个解析器的名字，这棵树里没有，
+			// 没人匹配 -> 0 分区 -> 无 mtd0/mtd1 -> UBI 无从 attach（真机日志实证）。
+			compatible = "qcom,smem";
 		};
 	};
 };

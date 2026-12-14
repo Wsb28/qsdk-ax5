@@ -4,6 +4,8 @@
 # 在源码树完成一次编译后运行：定位 build_dir 下 ipq60xx_32 的内核源码目录，
 # 逐项核对 ARM 平台族 / 浮点 / 设备树相关选项，并确认 AX5 设备树已进内核树、
 # 已登记进 arch/arm/boot/dts/Makefile 的 dtb 列表、dtb 是否真的编出来。
+# 另核对 SMEM 分区解析器的「源文件 / parsers/Kconfig / parsers/Makefile / DTS compatible」
+# 四处一致：这棵树里没有 mainline 的 qcomsmempart.c，可用的是 QCA 的 qcom_smem_part.c。
 #
 # 背景：QSDK 空 defconfig 下 ARCH=arm 侧的平台族符号（ARCH_MULTIPLATFORM、
 # ARCH_MULTI_V7、CPU_V7、VFP、NEON…）在通用配置里没有值，内核 syncconfig 会
@@ -151,16 +153,76 @@ check_on TTY                 "TTY 层（通用配置提供）"
 
 echo "== 根挂载（SMEM 分区表 -> UBI attach -> squashfs -> 按卷名挂根） =="
 # 真机日志实证卡点（2026-12-14 11:54）：NAND 整片识别正常，但没有「Creating N MTD
-# partitions」；ubi.mtd=1 -> cannot open mtd 1, error -19（无 mtd1），
-# ubi.mtd=rootfs -> error -2，最后 Waiting for root device。根因是 32 位内核没编
-# CONFIG_MTD_QCOMSMEM_PARTS（qcom,smem-part 分区解析器），不是分区名问题。
-# 打开它 -> 读 SMEM 分区表 -> 建出 rootfs 等标准分区 -> UBI 才能 attach。
+# partitions」；ubi.mtd=1 -> cannot open mtd 1, error -19（mtd1 这个编号都不存在），
+# ubi.mtd=rootfs -> error -2，最后 Waiting for root device。
+# 根因不是分区名，而是「内核里没有任何能解析 SMEM 分区表的解析器」：设备树里 partitions
+# 节点的 compatible 谁都匹配不上 -> 一个分区都不建 -> UBI 无从 attach。
+# 特别注意别用错符号：本 5.4 内核树里没有 mainline 的 qcomsmempart.c，
+# CONFIG_MTD_QCOMSMEM_PARTS 在本树 Kconfig 里根本没有定义，写进 config-default 会被
+# kconfig 静默丢弃（上一轮云端校验正是因此报 [FAIL]）。可用的是 QCA 自家的
+# qcom_smem_part.c，开关是 CONFIG_MTD_QCOM_SMEM_PARTS；源文件由 overlay 铺入，再由
+# scripts/patch-vendor-tree.sh 给 parsers/Kconfig 与 parsers/Makefile 各加一段登记。
 # QCOM_SMEM / QCOM_SCM 由 select 自动带上，这里一并硬校验，防被别处关掉。
-check_on MTD_QCOMSMEM_PARTS "qcom,smem-part 解析器；缺它只认整片 NAND、不建分区"
-check_on QCOM_SMEM           "MTD_QCOMSMEM_PARTS 的硬依赖（读共享内存分区表）"
+check_on MTD_QCOM_SMEM_PARTS "QCA SMEM 分区解析器；缺它只认整片 NAND、一个分区都不建"
+check_on QCOM_SMEM           "MTD_QCOM_SMEM_PARTS 的硬依赖（读共享内存里的分区表）"
 check_on QCOM_SCM            "QCOM_SMEM 的硬依赖（安全调用通道）"
 check_on MTD_UBI             "UBI 卷（kernel / ubi_rootfs / rootfs_data）"
 check_on SQUASHFS            "rootfstype=squashfs 的解压器"
+
+# 只校验「配置开关打开」不够：解析器要被真的编进去，且设备树 partitions 的 compatible
+# 必须与解析器 of_match_table 里的字符串逐字一致。这四处（源文件 / Kconfig / Makefile /
+# DTS compatible）缺任一处，结果都是「认得出整片 NAND、不建任何分区」。
+# 与 scripts/patch-vendor-tree.sh 的登记内容一一对应。
+echo "== SMEM 分区解析器四处一致（源文件 / Kconfig / Makefile / DTS compatible） =="
+KTREE_P=""
+for d in "$TREE"/qca/src/linux-*; do
+	[ -d "$d/drivers/mtd/parsers" ] || continue
+	KTREE_P="$d"
+	break
+done
+if [ -z "$KTREE_P" ]; then
+	printf '  [FAIL] 找不到内核树的 drivers/mtd/parsers\n'
+	FAIL=1
+else
+	PDIR="$KTREE_P/drivers/mtd/parsers"
+	DTSI_P="$KTREE_P/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi"
+	if [ -f "$PDIR/qcom_smem_part.c" ]; then
+		printf '  [OK]   %s\n' "${PDIR#"$TREE"/}/qcom_smem_part.c"
+	else
+		printf '  [FAIL] 缺 drivers/mtd/parsers/qcom_smem_part.c（overlay 未铺进去？）\n'
+		FAIL=1
+	fi
+	if grep -qE "^config[[:space:]]+MTD_QCOM_SMEM_PARTS([[:space:]]|$)" "$PDIR/Kconfig" 2>/dev/null; then
+		printf '  [OK]   parsers/Kconfig 已定义 CONFIG_MTD_QCOM_SMEM_PARTS\n'
+	else
+		printf '  [FAIL] parsers/Kconfig 未定义 CONFIG_MTD_QCOM_SMEM_PARTS（跑 scripts/patch-vendor-tree.sh）\n'
+		FAIL=1
+	fi
+	if grep -q "MTD_QCOM_SMEM_PARTS" "$PDIR/Makefile" 2>/dev/null; then
+		printf '  [OK]   parsers/Makefile 已登记 qcom_smem_part.o\n'
+	else
+		printf '  [FAIL] parsers/Makefile 未登记 qcom_smem_part.o（跑 scripts/patch-vendor-tree.sh）\n'
+		FAIL=1
+	fi
+	# compatible 逐字比对：解析器 of_match_table 里那个字符串 vs DTS partitions 节点里那个
+	COMPAT_DRV="$(grep -oE 'compatible[[:space:]]*=[[:space:]]*"[^"]+"' "$PDIR/qcom_smem_part.c" 2>/dev/null | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+	COMPAT_DTS="$(awk '
+		/partitions[[:space:]]*\{/ { inpart = 1; next }
+		inpart && /compatible[[:space:]]*=/ {
+			if (match($0, /"[^"]+"/)) { print substr($0, RSTART + 1, RLENGTH - 2); exit }
+		}
+		inpart && /^[[:space:]]*\};/ { inpart = 0 }
+	' "$DTSI_P" 2>/dev/null)"
+	if [ -n "$COMPAT_DRV" ] && [ "$COMPAT_DRV" = "$COMPAT_DTS" ]; then
+		printf '  [OK]   DTS partitions compatible = "%s" 与解析器 of_match_table 一致\n' "$COMPAT_DTS"
+	elif [ -n "$COMPAT_DRV" ]; then
+		printf '  [FAIL] DTS partitions compatible = "%s"，解析器只认 "%s" —— 匹配不上就是 0 分区\n' "$COMPAT_DTS" "$COMPAT_DRV"
+		FAIL=1
+	else
+		printf '  [FAIL] 取不到解析器 of_match_table（%s）或 DTS partitions compatible（%s）\n' "$COMPAT_DRV" "$COMPAT_DTS"
+		FAIL=1
+	fi
+fi
 
 echo "== 设备树登记 =="
 MK=""
@@ -191,7 +253,7 @@ else
 			FAIL=1
 		fi
 	done
-	# bootargs 断言（真机日志：缺 MTD_QCOMSMEM_PARTS 时无任何分区，ubi.mtd=1 报 -19、
+	# bootargs 断言（真机日志：解析器没编进去时无任何分区，ubi.mtd=1 报 -19、
 	# ubi.mtd=rootfs 报 -2）。解析器打开后 UBI 分区名是标准 rootfs，必须写 ubi.mtd=rootfs。
 	# 只匹配真正的属性赋值（bootargs = "..." 或 bootargs-append = "..."），注释里出现
 	# ubiblock0_1 这个词（用于说明"不要再用"）不算数，避免误报。

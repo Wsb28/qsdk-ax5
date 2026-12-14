@@ -8,8 +8,11 @@
 # build_dir，既不套 target/linux/*/patches-*，也不复制 target/linux/*/files/。
 # 所以板级设备树必须铺到「内核树内」，即 overlay/qca/src/linux-5.4/arch/...
 #
-# 铺完还会调用 scripts/patch-vendor-tree.sh，把 ipq6018-ax5.dtb 登记进内核树的
-# arch/arm/boot/dts/Makefile（内核树里已存在的文件无法用 overlay 加一行）。
+# 铺完还会调用 scripts/patch-vendor-tree.sh 登记内核树里「已存在文件」的两处
+# （内核树里的文件没法用 overlay 加一行，只能定点插入）：
+#   1) arch/arm/boot/dts/Makefile 的 dtb 列表里加 ipq6018-ax5.dtb；
+#   2) drivers/mtd/parsers/{Kconfig,Makefile} 里接上本 overlay 铺入的 SMEM 分区解析器
+#      （CONFIG_MTD_QCOM_SMEM_PARTS）——只铺源文件而不登记这两处，等于没编进去。
 #
 # 另外调用 scripts/patch-kernel-config-stage.sh，给内核配置阶段插入一步
 # 「NEW 符号自动落定（olddefconfig）」：QSDK 内核树含高通私有符号，目标内核的
@@ -40,7 +43,7 @@ usage() {
   --tree DIR          基线源码树（必填）
   --dry-run           只显示将发生的变化，不落盘
   --file REL          仅铺某一个相对路径（可重复）
-  --skip-vendor-patch 跳过收尾的内核树设备树登记（默认会执行）
+  --skip-vendor-patch 跳过收尾的内核树登记（设备树 dtb 列表 + SMEM 分区解析器，默认会执行）
   --skip-config-stage 跳过收尾的内核 NEW 符号自动落定注入（默认会执行）
   -h, --help          显示本帮助
 EOF
@@ -98,6 +101,7 @@ if [ "$DRY_RUN" = "0" ]; then
 		check_one "qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts"
 		check_one "qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts"
 		check_one "qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi"
+		check_one "qca/src/linux-5.4/drivers/mtd/parsers/qcom_smem_part.c"
 
 	fi
 
@@ -118,14 +122,37 @@ if [ "$DRY_RUN" = "0" ]; then
 		esac
 	done < <(find "$OVERLAY" -type f -print0)
 
-	# 内核树设备树登记：全量与 --file 模式都要做，且不依赖脚本的可执行位——
+	# 内核树登记：全量与 --file 模式都要做，且不依赖脚本的可执行位——
 	# GitHub 网页上传（或某些检出方式）会丢可执行位，早前用 `[ -x ... ]` 判定会静默
 	# 跳过登记，表现为「Makefile 里没登记 ipq6018-ax5.dtb」却一路编译到内核才报错。
-	# 所以这里按存在性判定，并用 bash 显式解释执行。
+	# 所以这里按存在性判定，并用 bash 显式解释执行。现在登记两处：设备树 dtb 列表 +
+	# SMEM 分区解析器（drivers/mtd/parsers 的 Kconfig 与 Makefile）。
 	if [ "$SKIP_VENDOR_PATCH" = "0" ]; then
-		[ -f "$SELF_DIR/patch-vendor-tree.sh" ] || die "缺 scripts/patch-vendor-tree.sh（无法登记内核树设备树）"
-		log "收尾：登记内核树内的设备树 dtb 列表"
+		[ -f "$SELF_DIR/patch-vendor-tree.sh" ] || die "缺 scripts/patch-vendor-tree.sh（无法登记内核树的设备树与 SMEM 分区解析器）"
+		log "收尾：登记内核树内的设备树 dtb 列表 + SMEM 分区解析器"
 		bash "$SELF_DIR/patch-vendor-tree.sh" --tree "$TREE"
+
+		# 就地断言登记结果：只按文件内容判定，不看脚本权限。这几处任缺一处，构建都会
+		# 一路走到底，直到内核启动才表现为「有整片 NAND、无任何分区」；流水线里早停
+		# 比真机排查便宜得多。
+		KTREE_V=""
+		for d in "$TREE"/qca/src/linux-*; do
+			[ -d "$d/arch/arm/boot/dts" ] || continue
+			KTREE_V="$d"
+			break
+		done
+		[ -n "$KTREE_V" ] || die "找不到内核树（$TREE/qca/src/linux-*），无法断言登记结果"
+		grep -qE "^[[:space:]]*ipq6018-ax5\.dtb" "$KTREE_V/arch/arm/boot/dts/Makefile" \
+			|| die "内核树 dts/Makefile 未登记 ipq6018-ax5.dtb（登记没生效？）"
+		grep -qE "^config[[:space:]]+MTD_QCOM_SMEM_PARTS([[:space:]]|$)" "$KTREE_V/drivers/mtd/parsers/Kconfig" \
+			|| die "内核树 drivers/mtd/parsers/Kconfig 未定义 CONFIG_MTD_QCOM_SMEM_PARTS（登记没生效？）"
+		grep -q "MTD_QCOM_SMEM_PARTS" "$KTREE_V/drivers/mtd/parsers/Makefile" \
+			|| die "内核树 drivers/mtd/parsers/Makefile 未登记 qcom_smem_part.o（登记没生效？）"
+		if [ "${#ONLY_FILES[@]}" -eq 0 ]; then
+			[ -f "$KTREE_V/drivers/mtd/parsers/qcom_smem_part.c" ] \
+				|| die "内核树缺 drivers/mtd/parsers/qcom_smem_part.c（overlay 未铺进去？）"
+		fi
+		log "登记断言通过：dts/Makefile 的 ipq6018-ax5.dtb + parsers/{Kconfig,Makefile}"
 	fi
 
 	# 内核 NEW 符号自动落定注入：与设备树登记同理，按存在性判定 + bash 显式执行，

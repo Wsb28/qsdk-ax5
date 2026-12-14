@@ -174,7 +174,7 @@ jobs:
           restore-keys: |
             qsdk-dl-${{ inputs.variant }}-
 
-      - name: 铺入 overlay（含设备树登记 + 内核 NEW 符号自动落定）
+      - name: 铺入 overlay（含设备树与 SMEM 分区解析器登记 + 内核 NEW 符号自动落定）
         env:
           QS: ${{ steps.disk.outputs.qs_root }}
         run: |
@@ -198,8 +198,19 @@ jobs:
             overlay/qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts \
             overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts \
             overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi \
-            scripts/patch-kernel-config-stage.sh
-          grep -n "ipq6018-ax5.dtb" "$QS"/qca/src/linux-*/arch/arm/boot/dts/Makefile || echo "::warning::内核树 Makefile 里没登记 ipq6018-ax5.dtb"
+            overlay/qca/src/linux-5.4/drivers/mtd/parsers/qcom_smem_part.c \
+            scripts/patch-kernel-config-stage.sh \
+            scripts/patch-vendor-tree.sh
+          # 设备树与 SMEM 分区解析器的登记结果：这几处缺任一处，真机都会表现为
+          # 「有整片 NAND、无任何分区」并卡在 Waiting for root device，所以这里直接 fail 早停。
+          grep -qE "^[[:space:]]*ipq6018-ax5.dtb" "$QS"/qca/src/linux-*/arch/arm/boot/dts/Makefile \
+            || { echo "::error::内核树 dts/Makefile 里没登记 ipq6018-ax5.dtb（apply-overlays 的登记没生效）"; exit 1; }
+          grep -qE "^config[[:space:]]+MTD_QCOM_SMEM_PARTS" "$QS"/qca/src/linux-*/drivers/mtd/parsers/Kconfig \
+            || { echo "::error::内核树 parsers/Kconfig 未定义 CONFIG_MTD_QCOM_SMEM_PARTS，解析器不会进编译"; exit 1; }
+          grep -q "qcom_smem_part.o" "$QS"/qca/src/linux-*/drivers/mtd/parsers/Makefile \
+            || { echo "::error::内核树 parsers/Makefile 未登记 qcom_smem_part.o，解析器不会进编译"; exit 1; }
+          test -f "$QS"/qca/src/linux-5.4/drivers/mtd/parsers/qcom_smem_part.c \
+            || { echo "::error::内核树缺 drivers/mtd/parsers/qcom_smem_part.c"; exit 1; }
           grep -nF '[qsdk-ax5] 内核 NEW 符号自动落定' "$QS"/include/kernel-defaults.mk \
             || { echo "::error::内核配置阶段未注入 NEW 符号自动落定（$QS/include/kernel-defaults.mk 无标记）——QSDK 私有符号会让 syncconfig 以 (NEW) 中止"; exit 1; }
 

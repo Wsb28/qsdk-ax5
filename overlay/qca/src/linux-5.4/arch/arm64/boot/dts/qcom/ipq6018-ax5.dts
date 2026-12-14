@@ -41,9 +41,13 @@
 		//   setenv bootargs（若有）+ 下面的 chosen bootargs + chosen bootargs-append，
 		// 同名参数后到者为准。三段都缺省分区解析器时无论写什么名字都打不开（见下）。
 		//
-		// 真正的卡点（2026-12-14 11:54 真机日志实证）不是分区名，而是 32 位内核没编
-		// CONFIG_MTD_QCOMSMEM_PARTS：NAND 整片识别正常却不建任何分区，ubi.mtd=1 报 -19、
-		// ubi.mtd=rootfs 报 -2。把该符号打开后，内核读 SMEM 分区表建出标准分区，
+		// 真正的卡点（2026-12-14 11:54 真机日志实证）不是分区名，而是 32 位内核里
+		// **没有任何 SMEM 分区解析器被编进去**：NAND 整片识别正常却不建任何分区，
+		// ubi.mtd=1 报 -19、ubi.mtd=rootfs 报 -2。正确做法是启用 QCA 的
+		// CONFIG_MTD_QCOM_SMEM_PARTS（源文件 drivers/mtd/parsers/qcom_smem_part.c 由
+		// overlay 铺入，并由 scripts/patch-vendor-tree.sh 登记进 parsers 的 Kconfig 与
+		// Makefile；注意 mainline 的 qcomsmempart.c / CONFIG_MTD_QCOMSMEM_PARTS
+		// 在这棵树里根本不存在，写进配置会被 kconfig 丢弃）。解析器打开后，
 		// UBI 分区名就是 **rootfs**（与 U-Boot 内置默认一致），早前「名字是 fs」的判断作废。
 		// root=mtd:ubi_rootfs 是 QSDK 基线内核原生的「按 UBI 卷名挂根」写法，保留；
 		// 不要再改成 /dev/ubiblock0_1（ubiblock 默认不自动建块设备，会卡在 Waiting for root device）。

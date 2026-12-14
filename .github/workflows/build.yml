@@ -53,7 +53,8 @@ jobs:
             "overlay/scripts/mkits.sh" \
             "overlay/qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts" \
             "overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts" \
-            "overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi" ; do
+            "overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi" \
+            "overlay/qca/src/linux-5.4/drivers/mtd/parsers/qcom_smem_part.c" ; do
             test -f "$f" || { echo "缺失：$f"; exit 1; }
           done
           # 本基线的内核是外部内核树：OpenWrt 不复制 target/linux/*/files/，
@@ -88,6 +89,39 @@ jobs:
           for f in scripts/patch-vendor-tree.sh scripts/patch-kernel-config-stage.sh scripts/verify-kernel-config.sh; do
             test -f "$f" || { echo "缺失：$f"; exit 1; }
           done
+
+      - name: SMEM 分区解析器登记已接线（防「只铺源文件不登记」与符号/compatible 写错）
+        run: |
+          set -e
+          f="scripts/patch-vendor-tree.sh"
+          bash -n "$f"
+          grep -q 'MTD_QCOM_SMEM_PARTS' "$f" || {
+            echo "$f 没有登记 CONFIG_MTD_QCOM_SMEM_PARTS：解析器不会进编译（真机表现为有整片 NAND、无分区）"
+            exit 1
+          }
+          grep -q 'qcom_smem_part.o' "$f" || { echo "$f 没有登记 qcom_smem_part.o"; exit 1; }
+          grep -q 'qcom_smem_part.c' scripts/apply-overlays.sh || {
+            echo "scripts/apply-overlays.sh 未在登记后就地断言解析器源文件"
+            exit 1
+          }
+          # 符号名必须与 overlay 铺入的驱动同名；mainline 的 CONFIG_MTD_QCOMSMEM_PARTS 本树不存在，
+          # 写进 config-default 会被 kconfig 静默丢弃（云端校验只会报「符号缺失」，很难一眼看出）。
+          if grep -q 'MTD_QCOMSMEM_PARTS=y' overlay/target/linux/ipq60xx/ipq60xx_32/config-default; then
+            echo "config-default 里出现了本树不存在的符号 CONFIG_MTD_QCOMSMEM_PARTS=y，会被 kconfig 静默丢弃"
+            exit 1
+          fi
+          grep -q 'CONFIG_MTD_QCOM_SMEM_PARTS=y' overlay/target/linux/ipq60xx/ipq60xx_32/config-default || {
+            echo "config-default 缺 CONFIG_MTD_QCOM_SMEM_PARTS=y：SMEM 分区表没人解析"
+            exit 1
+          }
+          # 设备树 partitions 的 compatible 必须与解析器 of_match_table 逐字一致，否则一个分区都不建
+          drv="overlay/qca/src/linux-5.4/drivers/mtd/parsers/qcom_smem_part.c"
+          compat=$(grep -oE 'compatible[[:space:]]*=[[:space:]]*"[^"]+"' "$drv" | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          [ -n "$compat" ] || { echo "$drv 里取不到 of_match_table 的 compatible"; exit 1; }
+          grep -q "compatible = \"$compat\";" overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi || {
+            echo "设备树 partitions 的 compatible 与解析器 of_match_table（$compat）不一致：真机上会一个分区都不建"
+            exit 1
+          }
 
       - name: 内核 NEW 符号自动落定已接线（防 syncconfig 打地鼠）
         run: |

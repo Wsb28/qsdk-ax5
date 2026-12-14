@@ -53,6 +53,11 @@
   既不套 `target/linux/*/patches-*`，也不复制 `target/linux/*/files/` —— 板级资产与内核改动必须落在这棵树里。
 - 设备树：`qca/src/linux-5.4/arch/arm64/boot/dts/qcom/`（板级内容，32 位共用）
   + `qca/src/linux-5.4/arch/arm/boot/dts/`（32 位跳板，以及 dtb 列表登记）。
+- NAND 分区解析器：`qca/src/linux-5.4/drivers/mtd/parsers/qcom_smem_part.c`（QCA 原版，本仓 overlay 铺入，
+  开关 `CONFIG_MTD_QCOM_SMEM_PARTS`，并由 `scripts/patch-vendor-tree.sh` 登记进同目录的 Kconfig 与 Makefile）。
+  这棵树里原本**没有**任何 SMEM 分区解析器，不登记就等于「整片 NAND 认得出、一个 MTD 分区都不建」，
+  UBI 无从 attach（详见 `docs/troubleshooting.md` 第十四节）。
+  **别照抄 mainline 的 `qcomsmempart.c` / `CONFIG_MTD_QCOMSMEM_PARTS`** —— 这棵树里没有，写进配置会被 kconfig 静默丢弃。
 - 镜像配方：`target/linux/ipq60xx/image/Makefile` 与 `ubinize-ipq60xx_32.cfg`；另覆盖了 `scripts/mkits.sh`，
   让 `-c "config@cp03-c1"` 生效——基线把 `-c` 弃用、FIT 里只剩 `config@1`，而 AX5 的 U-Boot 按板名挑
   `/configurations` 节点，挑不到会报 `Config not available` 停在命令行。
@@ -82,7 +87,7 @@ qsdk-ax5/
 ├── files/                    板级校准、无线固件、init 脚本（二进制不入库，见其中 README）
 ├── overlay/                  对基线的覆盖文件（DTS、镜像配方），由 apply-overlays.sh 铺进源码树
 ├── patches/                  对基线的补丁（按主题编号）
-└── scripts/                  拉基线、铺 overlay（含设备树登记、内核 NEW 符号自动落定）、构建、收产物
+└── scripts/                  拉基线、铺 overlay（含设备树与 SMEM 分区解析器登记、内核 NEW 符号自动落定）、构建、收产物
 ```
 
 ---
@@ -99,9 +104,11 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
 # 2. 拉取并固定基线（首选）
 ./scripts/fetch-base.sh --variant primary --dest ../qsdk
 
-# 3. 铺入本仓 overlay（DTS / 镜像配方）
-#    收尾会自动做两件事：把 ipq6018-ax5.dtb 登记进内核树的 dts/Makefile；
+# 3. 铺入本仓 overlay（DTS / 镜像配方 / SMEM 分区解析器）
+#    收尾会自动做三件事：把 ipq6018-ax5.dtb 登记进内核树的 dts/Makefile；
+#    把 SMEM 分区解析器接进内核树 drivers/mtd/parsers 的 Kconfig 与 Makefile；
 #    给内核配置阶段插入「NEW 符号自动落定」，避免 QSDK 私有符号让 syncconfig 打地鼠。
+#    登记结果就地断言（dts 列表 / parsers Kconfig / parsers Makefile / 解析器源码），缺一处直接失败。
 ./scripts/apply-overlays.sh --tree ../qsdk
 
 # 4. 构建（阶段 1 先生成无无线过渡件）
