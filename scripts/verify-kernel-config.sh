@@ -254,6 +254,48 @@ else
 			FAIL=1
 		fi
 	done
+	# 有线 DP 拓扑断言（2026-12-15 真机日志实证）：
+	# 对外是 dp2..dp5（dp1 是 ess-switch 的 CPU 口，不实例化），PHY 由 qca-ssdk 统一
+	# 管理，dp 节点只写 qcom,phy-mdio-addr + qcom,link-poll，**禁止 phy-handle**——
+	# 写了 nss-dp 就走 phylib 去 mdio 找 phy 设备，而内置 PHY 不注册成 mdio 设备，
+	# 启动必报 "libphy: PHY 90000.mdio:0N not found" + "probe ... failed -14"。
+	BOARD_DTS="$KTREE/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts"
+	if [ -f "$BOARD_DTS" ]; then
+		# 1) 必须有 dp2..dp5 四个对外口，且不实例化 dp1
+		for dpn in dp2 dp3 dp4 dp5; do
+			if grep -qE "^[[:space:]]*${dpn}[[:space:]]*\{" "$BOARD_DTS"; then
+				printf '  [OK]   对外口节点 %s 存在
+' "$dpn"
+			else
+				printf '  [FAIL] 缺对外口节点 %s（基线只有交换 CPU 口 dp1，对外应是 dp2..dp5）
+' "$dpn"
+				FAIL=1
+			fi
+		done
+		if grep -qE "^[[:space:]]*dp1[[:space:]]*\{" "$BOARD_DTS"; then
+			printf '  [FAIL] 不应实例化 dp1（它是 ess-switch 的 CPU 口）
+'
+			FAIL=1
+		fi
+		# 2) 禁止 phy-handle（只在真正的属性行上判，注释里的不算）
+		if grep -qE "^[[:space:]]*phy-handle[[:space:]]*=" "$BOARD_DTS"; then
+			printf '  [FAIL] dp 节点含 phy-handle：内置 PHY 不走 phylib，会报 PHY not found / -14
+'
+			FAIL=1
+		else
+			printf '  [OK]   无 phy-handle（PHY 由 qca-ssdk 管理）
+'
+		fi
+		# 3) mdio 下 PHY 必须平铺 ethernet-phy@0..@4，不能嵌套 package
+		if grep -qE "ethernet-phy-package" "$BOARD_DTS"; then
+			printf '  [FAIL] mdio 下用了 ethernet-phy-package 嵌套，应为平铺 ethernet-phy@0..@4
+'
+			FAIL=1
+		else
+			printf '  [OK]   mdio PHY 平铺（无 ethernet-phy-package）
+'
+		fi
+	fi
 	# bootargs 断言（真机日志：解析器没编进去时无任何分区，ubi.mtd=1 报 -19、
 	# ubi.mtd=rootfs 报 -2）。解析器打开后 UBI 分区名是标准 rootfs，attach 用 ubi.mtd=rootfs；
 	# 挂根走 ubiblock：root=/dev/ubiblock0_1（vol_id=1，卷名 ubi_rootfs），以同源 Nwrt
@@ -261,17 +303,19 @@ else
 	# 只匹配真正的主 bootargs 属性赋值，注释里出现 ubiblock0_1 不算数，避免误报。
 	BOOTARGS_DTS="$KTREE/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts"
 	if [ -f "$BOOTARGS_DTS" ]; then
-		# 挂根走 ubiblock（2026-12-14 以同源 Nwrt 实证为准）：必须同时有
-		# ubi.mtd=rootfs（attach）与 root=/dev/ubiblock0_1（挂 vol_id=1 的 squashfs）。
+		# 挂根（2026-12-15 第九次真机实证，推翻前一日 ubiblock 结论）：本机内核自带
+		# root=mtd:ubi_rootfs 挂根支持，UBI attach 名为 rootfs 的 MTD 分区后直接按卷名
+		# ubi_rootfs 挂 squashfs，日志 "VFS: Mounted root ... on device 31:22"。
+		# 必须有 ubi.mtd=rootfs（attach）+ root=mtd:ubi_rootfs（按卷名挂根）。
 		# 只匹配真正的属性赋值，不匹配注释。
-		if ! grep -qE 'bootargs[[:space:]]*=[[:space:]]*"[^"]*root=/dev/ubiblock0_1([[:space:]"]|$)' "$BOOTARGS_DTS"; then
-			printf '  [FAIL] bootargs 缺 root=/dev/ubiblock0_1（ubiblock 挂根），且需 CONFIG_MTD_UBI_BLOCK=y\n'
+		if ! grep -qE 'bootargs[[:space:]]*=[[:space:]]*"[^"]*root=mtd:ubi_rootfs([[:space:]"]|$)' "$BOOTARGS_DTS"; then
+			printf '  [FAIL] bootargs 缺 root=mtd:ubi_rootfs（真机实证的按卷名挂根）\n'
 			FAIL=1
 		elif ! grep -qE 'bootargs[[:space:]]*=[[:space:]]*"[^"]*ubi\.mtd=rootfs' "$BOOTARGS_DTS"; then
 			printf '  [FAIL] bootargs 缺 ubi.mtd=rootfs，内核将无法 attach UBI 分区\n'
 			FAIL=1
 		else
-			printf '  [OK]   bootargs：ubi.mtd=rootfs + root=/dev/ubiblock0_1（ubiblock 挂根，同源 Nwrt 实证）\n'
+			printf '  [OK]   bootargs：ubi.mtd=rootfs + root=mtd:ubi_rootfs（真机实证挂根）\n'
 		fi
 	fi
 	if [ -f "$KTREE/arch/arm/boot/Image" ] || [ -f "$KTREE/arch/arm/boot/zImage" ]; then

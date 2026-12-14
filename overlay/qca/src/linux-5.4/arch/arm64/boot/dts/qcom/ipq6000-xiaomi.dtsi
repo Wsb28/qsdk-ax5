@@ -21,12 +21,13 @@
 		led-upgrade = &led_yellow;
 
 		/* u-boot MAC patching needs these */
-		ethernet0 = "/soc/dp1";
+		// 对齐 Nwrt 参考固件：对外是 dp2..dp5（dp1 为交换芯片 CPU 口）
 		ethernet1 = "/soc/dp2";
 		ethernet2 = "/soc/dp3";
 		ethernet3 = "/soc/dp4";
+		ethernet4 = "/soc/dp5";
 
-		label-mac-device = "/soc/dp4";
+		label-mac-device = "/soc/dp5";
 	};
 
 	// chosen / bootargs 一律由 ipq6018-ax5.dts 统一给出：同一属性在两处定义会互相覆盖，

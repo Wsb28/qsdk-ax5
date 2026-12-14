@@ -721,3 +721,66 @@ SMEM 分区解析器真正进内核树参与编译后，暴露第一处 4.14 →
   label-mac-device 改为 dp5（去掉指向 dp1 的 ethernet0）。
 - 判据沉淀：QSDK nss-dp 平台的 PHY 归 ssdk 管，**DTS 里 dp 不要写 phy-handle**；
   对外口从 dp2 起、dp1 是 CPU 口。这类端口拓扑只能以同构可联网固件的展开 DTS 为准。
+
+## 十八、第九次真机：DP 仍 probe failed -14 —— 刷到的是旧 DTB，修复其实已在仓里（2026-12-15）
+
+- 现象：启动链路已全绿（分区表 version=4 len=21、UBI attach mtd18(rootfs)、squashfs 挂根、
+  UBIFS overlay、procd init 全部正常），但有线仍不通；`qca-ssdk` 与 EDMA 初始化成功后：
+  - `libphy: PHY 90000.mdio:01 not found`，`nss-dp: probe of 3a001800.dp1 failed with error -14`；
+  - 另有 `3a001000.dp2 / 3a001200.dp3 / 3a001600.dp4` 同样 -14。
+  - `hsl_phy_phydev_get ... phy_addr 1..4 phydev is NULL`（ssdk 在 HSL 层也拿不到 phydev）。
+- 关键判据——**这次刷的 DTB 不是用仓里最新 DTS 编的**：
+  - 日志里的平台设备名是 `dp1..dp4`，且仍在走 phylib 找 PHY（"PHY 90000.mdio:0N not found"
+    只可能是 DTS 里带了 `phy-handle`、nss-dp 才会去 mdio bus 找 phy 设备）。
+  - 而仓里 `ipq6018-ax5.dts`（第十七节改后）已经是 `dp2..dp5`、只有 `qcom,phy-mdio-addr`、
+    全文件无 `phy-handle`。若是这份 DTS 编出的 DTB，平台设备名应是 `dp2..dp5`，且不会有
+    任何 "libphy: PHY ... not found"。
+  - 基线 `ipq6018.dtsi`（everything411/qsdk @5de7531914ee）里只有 `ess-switch@3a000000` 与
+    `edma@3ab00000`，**没有任何 dp 节点**，dp 节点只来自板级 DTS——所以 dp1..4 + phy-handle
+    只可能来自一份旧的板级 DTS，即这次固件的 DTB 早于第十七节的 DTS 修复。
+- 结论：**不是新修复无效，是这版固件没带上第十七节的 DTS 改动**（kmod 包与 02_network 已是新的，
+  但 DTS 还是旧的，属"覆盖不全/编的是中间提交"）。无需再改驱动，重编时确保新 DTS 进树即可。
+- 防呆：`scripts/verify-kernel-config.sh` 的「设备树登记」节新增 DTS 拓扑断言——
+  ①必须有 `dp2..dp5`、不得有 `dp1` 节点；②不得出现属性行 `phy-handle =`；
+  ③不得出现 `ethernet-phy-package`（必须平铺 ethernet-phy@0..@4）。任一不满足即 [FAIL]，
+  让"编了旧 DTS"在 CI 阶段直接暴露，而不是等到真机。
+- 复现/辨认方法（拿到串口日志即可判断 DTB 新旧）：
+  - 旧（错）：`probe of 3a001xxx.dp1..dp4 failed -14` + `libphy: PHY 90000.mdio:0N not found`；
+  - 新（对）：平台设备名为 `dp2..dp5`，**无** `libphy: PHY ... not found`，`ip link` 出 eth0..eth3。
+
+### 附：挂根方式二次翻案——`root=mtd:ubi_rootfs` 本机即可用（同次第九次真机）
+
+- 第九次真机的命令行是 `ubi.mtd=rootfs root=mtd:ubi_rootfs rootfstype=squashfs`（旧 bootargs，
+  早于 ubiblock 改动），日志明确：`ubi0: attached mtd18 (name "rootfs")` 后
+  `VFS: Mounted root (squashfs filesystem) readonly on device 31:22`，随后正常进 overlay/init。
+- 即本机内核**原生支持**按 UBI 卷名挂根（`root=mtd:ubi_rootfs`），并不需要 ubiblock 0_1。
+  第十六节"必须 ubiblock"的结论由此作废（那是 Nwrt 的选择，不是本机的必需条件）。
+- 处理：DTS 的 bootargs 改回真机实证的 `root=mtd:ubi_rootfs`；`verify-kernel-config.sh` 的
+  bootargs 断言同步翻转。`CONFIG_MTD_UBI_BLOCK=y` 保留（无害，将来若要块设备访问可用）。
+- 教训：同一现象（挂根）存在多条可行路径，**以本机真机日志为准**，不同固件的 chosen 写法
+  只能作旁证，不能直接当本机必需条件。
+
+## 十九、修复改了却不生效：新 DTS 被推到了错误的目录（2026-12-15）
+
+**现象**：连续两版修复后，真机串口仍是旧拓扑 —— `dp1..dp4` + `phy-handle`，
+`libphy: PHY 90000.mdio:01 not found` + `nss-dp: probe ... failed with error -14`；
+CI 的配置检查全绿、镜像照常产出，看不出异常。
+
+**根因**：仓库里同一块板存在两份板级设备树，而 CI 只认其中一份：
+
+| 路径 | 内容 | 是否参与编译 |
+| --- | --- | --- |
+| `overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts` | 旧拓扑（dp1..dp4 + phy-handle） | 是 |
+| `qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts` | 新拓扑（dp2..dp5、无 phy-handle） | 否 |
+
+`scripts/apply-overlays.sh` 的取件根是 `OVERLAY="$REPO_ROOT/overlay"`（第 37-38 行），
+按 `overlay/` 内同名路径 rsync 铺进基线源码树（第 81-88 行）。因此真正参与编译的是
+`overlay/qca/src/...` 下那份旧的；推到仓根 `qca/` 下的新文件从未被使用。
+
+**判据**：同一相对路径在两个位置取到的 blob sha 不同，即存在副本分叉。
+
+**修法**：板级设备树与 dtsi 必须落在 `overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/` 下；
+仓根多出来的 `qca/` 目录应整份删除。`scripts/`、`docs/`、`configs/` 本来就在仓根，路径不变。
+
+**教训**：交付包内路径必须与「仓库根相对路径」逐字一致，`overlay/` 层不能省 ——
+省掉就会把文件落到仓根，静默产生第二份副本，后面的修复全部不生效。
