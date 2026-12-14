@@ -110,10 +110,14 @@ if [ "$DRY_RUN" = "0" ]; then
 	# $(TOPDIR)/scripts/mkits.sh 路径执行它的 —— 权限不对会在「镜像阶段最后一步」
 	# 才报 Permission denied / Error 126，白等一整轮构建。
 	# 这里按目标树内「实际存在」的文件补 +x，不依赖 overlay 源是否带执行位。
+	# 两类要补：
+	#   1) *.sh —— mkits.sh 等被 include/image.mk 直接以路径执行；
+	#   2) base-files/etc/board.d/*（无扩展名）—— preinit 阶段以可执行脚本方式
+	#      调用（如 02_network），丢 +x 会静默不跑，表现为驱动在、却无 LAN/WAN。
 	while IFS= read -r -d '' _ovsrc; do
 		_ovrel="${_ovsrc#"$OVERLAY"/}"
 		case "$_ovrel" in
-			*.sh)
+			*.sh | */base-files/etc/board.d/*)
 				if [ -e "$TREE/$_ovrel" ]; then
 					chmod +x "$TREE/$_ovrel"
 					log "补执行位：$_ovrel"

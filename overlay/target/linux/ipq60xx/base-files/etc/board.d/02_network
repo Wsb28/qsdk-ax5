@@ -1,0 +1,57 @@
+#!/bin/sh
+#
+# Copyright (c) 2015, 2020 The Linux Foundation. All rights reserved.
+# Copyright (C) 2011 OpenWrt.org
+#
+# 本仓 overlay 版：在 QSDK 基线 ipq60xx/02_network 基础上补 redmi,ax5 分支。
+# 基线没有 redmi,ax5 case，board_detect 落到 *) 打印
+#   "Unsupported hardware. Network interfaces not intialized"
+# 不写 /etc/config/network，结果就是驱动在、但无 LAN/WAN 接口、PC 拿不到 DHCP。
+# AX5 的口映射（实证自能正常联网的同款 Nwrt 固件）：
+#   LAN = eth0 eth1 eth2，WAN = eth3
+# 外部内核树不复制 target/linux/ipq60xx/files/，base-files 走正常 OpenWrt
+# 打包路径，rsync overlay 时随 target/linux/ipq60xx/base-files 一并铺入。
+
+. /lib/functions.sh
+. /lib/functions/uci-defaults.sh
+. /lib/functions/system.sh
+
+touch /etc/config/network
+
+CFG=/etc/board.json
+
+ipq60xx_setup_interfaces()
+{
+	local board="$1"
+
+	case "$board" in
+	qcom,ipq6018-ap-cp01-c1 |\
+	qcom,ipq6018-ap-cp01-c2 |\
+	qcom,ipq6018-ap-cp01-c3 |\
+	qcom,ipq6018-ap-cp01-c4 |\
+	qcom,ipq6018-ap-cp01-c5 |\
+	qcom,ipq6018-db-cp01)
+		ucidef_set_interfaces_lan_wan "eth1 eth2 eth3 eth4" "eth0"
+		;;
+	qcom,ipq6018-ap-cp02-c1 |\
+	qcom,ipq6018-db-cp02)
+		ucidef_set_interfaces_lan_wan "eth1" "eth0"
+		;;
+	cmiot,ax18)
+		ucidef_set_interfaces_lan_wan "eth1 eth2 eth3" "eth0"
+		;;
+	redmi,ax5)
+		ucidef_set_interfaces_lan_wan "eth0 eth1 eth2" "eth3"
+		;;
+	*)
+		echo "Unsupported hardware. Network interfaces not intialized"
+		;;
+	esac
+}
+
+board_config_update
+board=$(board_name)
+ipq60xx_setup_interfaces $board
+board_config_flush
+
+exit 0
