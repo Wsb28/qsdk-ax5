@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+// Device tree for Redmi AX5 (RA67) — IPQ6018 CP01 + Qualcomm QCA8075 4-port PHY.
+// Based on the upstream QSDK 5.4 ipq6018-cp03-c1.dts template, retargeted for the
+// Redmi AX5 网络拓扑（对齐可联网的 Nwrt 5.4.164 固件展开 DTS）：
+//   对外 MAC 是 dp2/dp3/dp4/dp5（dp1 为 ess-switch 的 CPU 口，不实例化），寄存器依次
+//   0x3a001200/1400/1600/1800；每个 dp 用 qcom,phy-mdio-addr=1/2/3/4 + qcom,link-poll，
+//   PHY 由 qca-ssdk 管理，故不写 phy-handle。netdev 按 DP id 顺序命名为 eth0..eth3，
+//   02_network 据此设 LAN=eth0/eth1/eth2、WAN=eth3。
+//
+// 落点：必须铺进基线仓自带的内核树 qca/src/linux-5.4/arch/arm64/boot/dts/qcom/。
+// 该内核是外部内核树（CONFIG_EXTERNAL_KERNEL_TREE），OpenWrt 只做 ln -s 进 build_dir，
+// 既不套 target/linux/*/patches-*，也不复制 target/linux/*/files/ —— 本文件放在
+// files/ 下不会生效。32 位构建由同名的 arch/arm 跳板 #include 本文件复用。
+//
+// NOTE: 32-bit QSDK 12.2's Image/BuildKernel/MkFIT does NOT inject bootargs
+// into the .its template, so the chosen.bootargs must live here (rather than
+// only bootargs-append in the xiaomi dtsi). The append covers UBI coherent_pool
+// additions; the main bootargs covers console=, rootwait, init=.
+//
+// TODO(阶段二 / Wi-Fi)：本 DTS 目前 **不含 ath11k 无线节点**（WCSS / Q6 远程处理器、
+// wifi 节点、供电与时钟、qcom,ath11k-calibration-variant）。这是「编出来没有无线」的
+// 直接原因之一，阶段二需在此补齐；参考基线树中其他 ipq6018 板级 DTS 的无线节点写法。
+//
+// 来源：本文件整理自 xmb505/ax5-32bit-wrt（Redmi-AX5 分支），仍未在真机上编译验证。
+
+/dts-v1/;
+
+#include "ipq6018.dtsi"
+#include "ipq6018-cpr-regulator.dtsi"
+#include "ipq6000-xiaomi.dtsi"
+
+/ {
+	#address-cells = <0x2>;
+	#size-cells = <0x2>;
+	model = "Redmi AX5";
+	compatible = "redmi,ax5", "qcom,ipq6018";
+	qcom,msm-id = <0x192 0x0>;
+	interrupt-parent = <&intc>;
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+
+		// 本机的不死 U-Boot 处于「bad CRC -> 用内置默认环境」状态，其内置 bootargs 非空。
+		// 实测最终命令行是「三段拼接」（不是整段替换）：
+		//   setenv bootargs（若有）+ 下面的 chosen bootargs + chosen bootargs-append，
+		// 同名参数后到者为准。三段都缺省分区解析器时无论写什么名字都打不开（见下）。
+		//
+		// 真正的卡点（2026-12-14 11:54 真机日志实证）不是分区名，而是 32 位内核里
+		// **没有任何 SMEM 分区解析器被编进去**：NAND 整片识别正常却不建任何分区，
+		// ubi.mtd=1 报 -19、ubi.mtd=rootfs 报 -2。正确做法是启用 QCA 的
+		// CONFIG_MTD_QCOM_SMEM_PARTS（源文件 drivers/mtd/parsers/qcom_smem_part.c 由
+		// overlay 铺入，并由 scripts/patch-vendor-tree.sh 登记进 parsers 的 Kconfig 与
+		// Makefile；注意 mainline 的 qcomsmempart.c / CONFIG_MTD_QCOMSMEM_PARTS
+		// 在这棵树里根本不存在，写进配置会被 kconfig 丢弃）。解析器打开后，
+		// UBI 分区名就是 **rootfs**（与 U-Boot 内置默认一致），早前「名字是 fs」的判断作废。
+		//
+		// 挂根方式（2026-12-14 以**实证能启动**的同源 Nwrt 固件内核配置为准，推翻早前结论）：
+		//   早前写的 root=mtd:ubi_rootfs 依赖 QCA 私有挂根补丁，我们这棵 5.4.213 内核并未
+		//   确认带该补丁；而 Nwrt（同为 ipq60xx_32 / linux-5.4）的内核 CONFIG_MTD_UBI_BLOCK=y，
+		//   chosen 用 root=/dev/ubiblock0_1 实机挂根成功。故统一改走 ubiblock：
+		//     1) 内核必须 CONFIG_MTD_UBI_BLOCK=y（在子目标 config-default 落定）；
+		//     2) root=/dev/ubiblock0_1 —— UBI attach 名为 rootfs 的 MTD 分区后，vol_id=1
+		//        （卷名 ubi_rootfs）的只读 squashfs 块设备即 ubiblock0_1，内核 init 处理
+		//        root= 时会自动建该 ubiblock（字符串 "ubiblock: ... set to be root filesystem"），
+		//        无需 ubi.block= 也无需预建脚本。
+		//   早前「ubiblock 默认不自动建块、会卡在 Waiting」的注释作废——那是没开
+		//   CONFIG_MTD_UBI_BLOCK 时的现象，开了之后内核会按 root= 自动建块。
+		// 下面这段写成完整、自洽的一套，作「U-Boot 环境被清空」时的保底。
+		bootargs = "console=ttyMSM0,115200n8 ubi.mtd=rootfs root=/dev/ubiblock0_1 rootfstype=squashfs rootwait";
+
+		// 追加段：实测 swiotlb/coherent_pool 从这里进命令行。分区名用 rootfs（标准名）。
+		// root 不在这里另写，避免与主段出现两个 root= 造成「后到者覆盖」的歧义。
+		// earlycon（走 stdout-path）/ignore_loglevel 只影响日志可见度，不改变功能。
+		bootargs-append = " swiotlb=1 coherent_pool=2M earlycon ignore_loglevel";
+	};
+};
+
+&tlmm {
+	uart_pins: uart_pins {
+		mux {
+			pins = "gpio44", "gpio45";
+			function = "blsp2_uart";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+	};
+
+	spi_0_pins: spi_0_pins {
+		mux {
+			pins = "gpio38", "gpio39", "gpio40", "gpio41";
+			function = "blsp0_spi";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+	};
+
+	button_pins: button_pins {
+		reset_button {
+			pins = "gpio19";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+	};
+
+	mdio_pins: mdio_pinmux {
+		mux_0 {
+			pins = "gpio64";
+			function = "mdc";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+		mux_1 {
+			pins = "gpio65";
+			function = "mdio";
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+	};
+
+	leds_pins: leds_pins {
+		mux {
+			pins = "gpio29", "gpio30", "gpio31", "gpio32";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+	};
+};
+
+&blsp1_uart3 {
+	pinctrl-0 = <&uart_pins>;
+	pinctrl-names = "default";
+	status = "ok";
+};
+
+&spi_0 {
+	pinctrl-0 = <&spi_0_pins>;
+	pinctrl-names = "default";
+	cs-select = <0>;
+	status = "ok";
+
+	m25p80@0 {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		reg = <0>;
+		compatible = "n25q128a11";
+		linux,modalias = "m25p80", "n25q128a11";
+		spi-max-frequency = <50000000>;
+		use-default-sizes;
+	};
+};
+
+&soc {
+	mdio: mdio@90000 {
+		pinctrl-0 = <&mdio_pins>;
+		pinctrl-names = "default";
+		phy-reset-gpio = <&tlmm 75 0>;
+		status = "ok";
+
+		ethernet-phy@0 {
+			reg = <0>;
+		};
+		ethernet-phy@1 {
+			reg = <1>;
+		};
+		ethernet-phy@2 {
+			reg = <2>;
+		};
+		ethernet-phy@3 {
+			reg = <3>;
+		};
+		ethernet-phy@4 {
+			reg = <4>;
+		};
+	};
+
+	ess-switch@3a000000 {
+		switch_cpu_bmp = <0x1>;
+		switch_lan_bmp = <0x1e>;
+		switch_wan_bmp = <0x20>;
+		switch_inner_bmp = <0xc0>;
+		switch_mac_mode = <0x0>;
+		switch_mac_mode1 = <0xff>;
+		switch_mac_mode2 = <0xff>;
+
+		qcom,port_phyinfo {
+			port@0 {
+				port_id = <1>;
+				phy_address = <0>;
+			};
+			port@1 {
+				port_id = <2>;
+				phy_address = <1>;
+			};
+			port@2 {
+				port_id = <3>;
+				phy_address = <2>;
+			};
+			port@3 {
+				port_id = <4>;
+				phy_address = <3>;
+			};
+			port@4 {
+				port_id = <5>;
+				phy_address = <4>;
+			};
+		};
+	};
+
+	dp2 {
+		device_type = "network";
+		compatible = "qcom,nss-dp";
+		qcom,id = <2>;
+		reg = <0x3a001200 0x200>;
+		qcom,mactype = <0>;
+		local-mac-address = [000000000000];
+		qcom,link-poll = <1>;
+		qcom,phy-mdio-addr = <1>;
+		phy-mode = "sgmii";
+		status = "ok";
+	};
+
+	dp3 {
+		device_type = "network";
+		compatible = "qcom,nss-dp";
+		qcom,id = <3>;
+		reg = <0x3a001400 0x200>;
+		qcom,mactype = <0>;
+		local-mac-address = [000000000000];
+		qcom,link-poll = <1>;
+		qcom,phy-mdio-addr = <2>;
+		phy-mode = "sgmii";
+		status = "ok";
+	};
+
+	dp4 {
+		device_type = "network";
+		compatible = "qcom,nss-dp";
+		qcom,id = <4>;
+		reg = <0x3a001600 0x200>;
+		qcom,mactype = <0>;
+		local-mac-address = [000000000000];
+		qcom,link-poll = <1>;
+		qcom,phy-mdio-addr = <3>;
+		phy-mode = "sgmii";
+		status = "ok";
+	};
+
+	dp5 {
+		device_type = "network";
+		compatible = "qcom,nss-dp";
+		qcom,id = <5>;
+		reg = <0x3a001800 0x200>;
+		qcom,mactype = <0>;
+		local-mac-address = [000000000000];
+		qcom,link-poll = <1>;
+		qcom,phy-mdio-addr = <4>;
+		phy-mode = "sgmii";
+		status = "ok";
+	};
+
+	nss-macsec0 {
+		compatible = "qcom,nss-macsec";
+		phy_addr = <0x18>;
+		phy_access_mode = <0x0>;
+		mdiobus = <&mdio>;
+	};
+};
+
+&qpic_bam {
+	status = "ok";
+};
+
+&qpic_nand {
+	status = "ok";
+
+	nand@0 {
+		reg = <0>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		nand-ecc-strength = <4>;
+		nand-ecc-step-size = <512>;
+		nand-bus-width = <8>;
+	};
+};
+
+&ssphy_0 {
+	status = "ok";
+};
+
+&qusb_phy_0 {
+	status = "ok";
+};
+
+&usb3 {
+	status = "ok";
+};
+
+&nss_crypto {
+	status = "ok";
+};
+
+&CPU0 {
+	/delete-property/ cpu-supply;
+};
+
+&CPU1 {
+	/delete-property/ cpu-supply;
+};
+
+&CPU2 {
+	/delete-property/ cpu-supply;
+};
+
+&CPU3 {
+	/delete-property/ cpu-supply;
+};

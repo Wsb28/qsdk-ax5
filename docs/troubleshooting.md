@@ -669,3 +669,55 @@ SMEM 分区解析器真正进内核树参与编译后，暴露第一处 4.14 →
 - `VFS: Mounted root (squashfs filesystem) readonly on device 254:1`，随后进入用户态 init。
 - 若停在 `SMEM partition magic invalid`：IPQ6018 的 flash 分区表不在项 9，需改走设备树写死分区表；
   若停在 `Unable to read partition table from SMEM`：是 SMEM 驱动层读不到，与本解析器无关。
+
+## 十七、有线不通：交换芯片 SDK 已加载但 dp1–dp4 全部 `probe failed -14`（2026-12-14，第八次真机）
+
+**现象（第八次真机串口）**
+
+- 系统已完整进用户态：分区、UBI、squashfs 挂根、ubifs overlay、procd 全绿；
+- `qca-ssdk`（交换芯片 SDK）能加载、`EDMA ver 1 hw init` 成功；
+- 但 4 个数据口逐个失败，PHY 一个都枚举不到：
+
+  ```
+  libphy: PHY 90000.mdio:01 not found
+  nss-dp: probe of 3a001000.dp1 failed with error -14
+  libphy: PHY 90000.mdio:02 not found
+  nss-dp: probe of 3a001200.dp2 failed with error -14
+  ... dp3 / dp4 同样
+  ```
+  结果：内核里没有 eth0–eth3，电脑网卡一直"正在识别"、拿不到 DHCP。
+
+**根因：DTS 网络段整体错位（节点名、寄存器、PHY 管理方式三处都错）**
+
+以**同构、实证可联网**的 Nwrt（ipq60xx_32 / linux-5.4.164）展开 DTS 为基准逐项比对：
+
+1. **没有 dp1 这个对外口**。dp1（寄存器 `0x3a001000`）是 ess-switch 的 **CPU 口**，不实例化成 netdev；
+   对外 4 口是 **dp2/dp3/dp4/dp5**，寄存器从 `0x3a001200` 起、步进 0x200。
+   旧 DTS 错写成 dp1–dp4 且从 `0x3a001000` 起，整体前移一位。
+2. **PHY 不由 phylib 直接管**。QSDK 这代 PHY 由 `qca-ssdk` 统一管理：dp 节点只写
+   `qcom,phy-mdio-addr` + `qcom,link-poll=<1>`，**不写 `phy-handle`**。旧 DTS 给每个 dp
+   挂了 `phy-handle = <&qca8075_n>`，nss-dp 走 phylib 去 mdio 总线上找 phy 设备，找不到
+   就报 `PHY 90000.mdio:0N not found` → `-14`。
+3. **MDIO 子节点布局**。参考态 mdio@90000 下是平铺的 `ethernet-phy@0..@4`（各只有 `reg`），
+   不是 `ethernet-phy-package@0` 里再嵌套 qca8075_1..4（嵌套包节点不是 mdiobus 直接子节点，
+   地址 1–4 的 phy 设备不会被注册，同样导致 not found）。
+4. `qcom,port_phyinfo` 是 5 口映射：switch port 1..5 → phy 0..4；aliases 为
+   ethernet1..4 = dp2..dp5（ethernet0/eth0 来自 EDMA 管理口命名顺序）。
+
+**netdev 接口名与 02_network（已用 rootfs 实证，不再靠推断）**
+
+- 4 个对外 dp 注册成 eth0–eth3；从 Nwrt rootfs 里解出的真实 `/etc/board.d/02_network`：
+  `redmi,ax5)` 分支就是 `ucidef_set_interfaces_lan_wan "eth0 eth1 eth2" "eth3"`，
+  即 **LAN=eth0/eth1/eth2、WAN=eth3**，与本仓 overlay 的 02_network 一字不差，**接口脚本无需改动**。
+
+**修法（只改 DTS，驱动/接口脚本都不动）**
+
+- `arch/arm64/boot/dts/qcom/ipq6018-ax5.dts`：
+  - mdio@90000 下改为平铺 `ethernet-phy@0..@4`（仅 `reg`），删除 qca8075 package 嵌套；
+  - 删除 4 个 dp 的 `phy-handle`，节点改为 dp2–dp5，寄存器 `0x3a001200/1400/1600/1800`，
+    `qcom,id=2..5`、`qcom,phy-mdio-addr=1..4`，保留 `qcom,link-poll=<1>`、`phy-mode="sgmii"`；
+  - `qcom,port_phyinfo` 改为 port 1..5 → phy 0..4。
+- `arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi`：aliases 改为 ethernet1..4=dp2..dp5，
+  label-mac-device 改为 dp5（去掉指向 dp1 的 ethernet0）。
+- 判据沉淀：QSDK nss-dp 平台的 PHY 归 ssdk 管，**DTS 里 dp 不要写 phy-handle**；
+  对外口从 dp2 起、dp1 是 CPU 口。这类端口拓扑只能以同构可联网固件的展开 DTS 为准。
