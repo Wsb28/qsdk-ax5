@@ -138,7 +138,9 @@ static int parse_qcom_smem_partitions(struct mtd_info *master,
 	u64 *smem_flash_type, *smem_blksz;
 	struct mtd_partition *mtd_parts;
 	struct device_node *of_node = master->dev.of_node;
-	int i, ret;
+	unsigned int nparts, i;
+	u64 blksz;
+	int ret;
 
 	/*
 	 * SMEM 只保存"启动盘"的分区表；不是启动盘就不建分区。
@@ -162,16 +164,32 @@ static int parse_qcom_smem_partitions(struct mtd_info *master,
 	}
 
 	/*
-	 * Just for sanity purpose, make sure the block size in SMEM matches the
-	 * block size of the MTD device
+	 * 分区表里的 start/size 字段都是"块数"，必须乘以块大小才是字节。
+	 *
+	 * 关键：4.14 原版把 flash blksz（项 424）当硬门槛，读不到就在
+	 * 上面 return，所以走到下面时 *smem_blksz 必然有效。IPQ6018 不
+	 * 提供项 424，上一轮把它降级成"读不到就跳过校验、继续"，却忘了
+	 * 后面 size/offset 仍无条件解引用 *smem_blksz —— 此时该指针是
+	 * ERR_PTR(-ENOENT)=0xfffffffe，解引用即在内核里访问 0xfffffffe，
+	 * 触发 "Unable to handle kernel paging request at fffffffe"
+	 * （2026-12-14 真机日志，PC=parse_qcom_smem_partitions+0x128，
+	 * r4=0xfffffffe，完全吻合）。
+	 *
+	 * 修法：读得到就以 SMEM 值为准；读不到回退到本设备擦除块大小
+	 * （NAND 上 SMEM 的 flash_block_size 本就等于擦除块；本机 U-Boot
+	 * smeminfo 打印 flash_block_size=0x20000=131072，与 erasesize
+	 * 一致）。后续一律用本地变量 blksz，绝不再解引用错误指针。
 	 */
 	ret = qcom_smem_get_flash_blksz(&smem_blksz);
 	if (ret < 0) {
-		pr_warn("qcom-smem: 读 flash blksz 项失败（%d），跳过块大小校验\n",
-			ret);
-	} else if (*smem_blksz != master->erasesize) {
-		pr_warn("qcom-smem: SMEM 块大小 %llu 与本设备 erasesize %u 不一致，跳过该校验\n",
-			(unsigned long long)*smem_blksz, master->erasesize);
+		blksz = master->erasesize;
+		pr_warn("qcom-smem: 读 flash blksz 项失败（%d），分区单位回退为 erasesize=%u\n",
+			ret, master->erasesize);
+	} else {
+		blksz = *smem_blksz;
+		if (blksz != master->erasesize)
+			pr_warn("qcom-smem: SMEM 块大小 %llu 与本设备 erasesize %u 不一致，仍按 SMEM 值解析\n",
+				(unsigned long long)blksz, master->erasesize);
 	}
 
 	/* Get partition pointer from SMEM */
@@ -185,28 +203,34 @@ static int parse_qcom_smem_partitions(struct mtd_info *master,
 		return -EINVAL;
 	}
 
-	pr_info("qcom-smem: 分区表已读到 version=%u len=%u\n",
-		le32_to_cpu(smem_parts->version),
-		le32_to_cpu(smem_parts->len));
+	nparts = le32_to_cpu(smem_parts->len);
+	if (nparts == 0 || nparts > SMEM_PARTS_MAX) {
+		pr_err("qcom-smem: 分区表项数 %u 非法（应在 1..%d）\n",
+		       nparts, SMEM_PARTS_MAX);
+		return -EINVAL;
+	}
+
+	pr_info("qcom-smem: 分区表已读到 version=%u len=%u blksz=%llu\n",
+		le32_to_cpu(smem_parts->version), nparts,
+		(unsigned long long)blksz);
 
 	/* Allocate and populate the mtd structures */
-	mtd_parts = kcalloc(le32_to_cpu(smem_parts->len), sizeof(*mtd_parts),
-			    GFP_KERNEL);
+	mtd_parts = kcalloc(nparts, sizeof(*mtd_parts), GFP_KERNEL);
 	if (!mtd_parts)
 		return -ENOMEM;
 
-	for (i = 0; i < smem_parts->len; i++) {
+	for (i = 0; i < nparts; i++) {
 		struct smem_partition *s_part = &smem_parts->parts[i];
 		struct mtd_partition *m_part = &mtd_parts[i];
 
 		m_part->name = s_part->name;
-		m_part->size = le32_to_cpu(s_part->size) * (*smem_blksz);
-		m_part->offset = le32_to_cpu(s_part->start) * (*smem_blksz);
+		m_part->size = (u64)le32_to_cpu(s_part->size) * blksz;
+		m_part->offset = (u64)le32_to_cpu(s_part->start) * blksz;
 
 		/*
 		 * The last SMEM partition may have its size marked as
-		 * something like 0xffffffff, which means "until the end of the
-		 * flash device". In this case, truncate it.
+		 * something like 0xffffffff, which means "until the end of
+		 * the flash device". In this case, truncate it.
 		 */
 		if (m_part->offset + m_part->size > master->size)
 			m_part->size = master->size - m_part->offset;
@@ -214,7 +238,7 @@ static int parse_qcom_smem_partitions(struct mtd_info *master,
 
 	*pparts = mtd_parts;
 
-	return smem_parts->len;
+	return nparts;
 }
 
 static const struct of_device_id qcom_smem_of_match_table[] = {

@@ -317,7 +317,10 @@ CONFIG_X509_CERTIFICATE_PARSER=y
 #   * 源文件 drivers/mtd/parsers/qcom_smem_part.c —— 本仓 overlay 铺入 QCA 原版（未改）
 #   * 开关 **CONFIG_MTD_QCOM_SMEM_PARTS**（depends on QCOM_SMEM；QCOM_SCM 由它 select）
 #   * 运行时用 qcom_smem_get(SMEM_HOST_APPS, 9) 读分区表，并以 SMEM 项 421（flash type）、
-#     424（block size，须等于 NAND 的 erasesize 128 KiB）核对启动盘
+#     424（block size）核对启动盘 —— 注意：IPQ6018 的 SMEM 不保证提供项 421/424，
+#       解析器已把这两项降级为「可选校验」：读不到则分区单位回退为 NAND erasesize
+#       （128 KiB），不再因读不到它们而丢掉整张分区表（2026-12-14 真机：读不到 424
+#       仍解引用其指针，访问 0xfffffffe 导致空指针崩溃，见 troubleshooting 第十六节）
 #   * of_match_table = "qcom,smem" —— 设备树 partitions 节点的 compatible 必须与之一致：
 #     匹配链是 mtd_device_register()（宏）-> mtd_device_parse_register(types=NULL) ->
 #     parse_mtd_partitions() 默认只试 cmdlinepart / ofpart -> ofpart 拿 partitions 节点的
@@ -329,3 +332,17 @@ CONFIG_X509_CERTIFICATE_PARSER=y
 # 该符号在通用 / 目标配置里都没有值，因此写在本文件里（并已在设备树中把 compatible
 #   改为 "qcom,smem" 与之一致）。
 CONFIG_MTD_QCOM_SMEM_PARTS=y
+
+# --- 例外：UBI 卷只读块设备 ubiblock（2026-12-14 以同源 Nwrt 固件内核配置为准）---
+# 背景：分区解析器修好、UBI attach 上 rootfs 分区后，squashfs 在 UBI 卷 vol_id=1
+#   （卷名 ubi_rootfs）里。squashfs 不能直接挂在 UBI 字符卷上，需要 ubiblock 把该卷
+#   导出成只读块设备 /dev/ubiblock0_1，再 root=/dev/ubiblock0_1 挂根。
+# 依据：实证能启动的同源 Nwrt 固件（ipq60xx_32 / linux-5.4.164）提取出的内核 .config
+#   里 CONFIG_MTD_UBI_BLOCK=y，chosen 为 root=/dev/ubiblock0_1，实机挂根成功；
+#   内核二进制含 "ubiblock: device ubiblock%d_%d (...) set to be root filesystem"，
+#   即 init 处理 root= 时会自动建块，无需 ubi.block= 或预建脚本。
+# 该符号在上游 drivers/mtd/ubi/Kconfig 中默认 `# ... is not set`（依赖 MTD_UBI，
+#   与 MTD_UBI_FASTMAP 互斥），这里把它从默认关翻成开 —— 属"改上游取值"，已确认：
+#   * FASTMAP 当前未开（=n），不触发互斥；
+#   * 是 BOOT 必需项，必须内建 =y（不能编成模块）。
+CONFIG_MTD_UBI_BLOCK=y

@@ -49,10 +49,20 @@
 		// Makefile；注意 mainline 的 qcomsmempart.c / CONFIG_MTD_QCOMSMEM_PARTS
 		// 在这棵树里根本不存在，写进配置会被 kconfig 丢弃）。解析器打开后，
 		// UBI 分区名就是 **rootfs**（与 U-Boot 内置默认一致），早前「名字是 fs」的判断作废。
-		// root=mtd:ubi_rootfs 是 QSDK 基线内核原生的「按 UBI 卷名挂根」写法，保留；
-		// 不要再改成 /dev/ubiblock0_1（ubiblock 默认不自动建块设备，会卡在 Waiting for root device）。
+		//
+		// 挂根方式（2026-12-14 以**实证能启动**的同源 Nwrt 固件内核配置为准，推翻早前结论）：
+		//   早前写的 root=mtd:ubi_rootfs 依赖 QCA 私有挂根补丁，我们这棵 5.4.213 内核并未
+		//   确认带该补丁；而 Nwrt（同为 ipq60xx_32 / linux-5.4）的内核 CONFIG_MTD_UBI_BLOCK=y，
+		//   chosen 用 root=/dev/ubiblock0_1 实机挂根成功。故统一改走 ubiblock：
+		//     1) 内核必须 CONFIG_MTD_UBI_BLOCK=y（在子目标 config-default 落定）；
+		//     2) root=/dev/ubiblock0_1 —— UBI attach 名为 rootfs 的 MTD 分区后，vol_id=1
+		//        （卷名 ubi_rootfs）的只读 squashfs 块设备即 ubiblock0_1，内核 init 处理
+		//        root= 时会自动建该 ubiblock（字符串 "ubiblock: ... set to be root filesystem"），
+		//        无需 ubi.block= 也无需预建脚本。
+		//   早前「ubiblock 默认不自动建块、会卡在 Waiting」的注释作废——那是没开
+		//   CONFIG_MTD_UBI_BLOCK 时的现象，开了之后内核会按 root= 自动建块。
 		// 下面这段写成完整、自洽的一套，作「U-Boot 环境被清空」时的保底。
-		bootargs = "console=ttyMSM0,115200n8 ubi.mtd=rootfs root=mtd:ubi_rootfs rootfstype=squashfs rootwait";
+		bootargs = "console=ttyMSM0,115200n8 ubi.mtd=rootfs root=/dev/ubiblock0_1 rootfstype=squashfs rootwait";
 
 		// 追加段：实测 swiotlb/coherent_pool 从这里进命令行。分区名用 rootfs（标准名）。
 		// root 不在这里另写，避免与主段出现两个 root= 造成「后到者覆盖」的歧义。

@@ -607,3 +607,65 @@ SMEM 分区解析器真正进内核树参与编译后，暴露第一处 4.14 →
   **函数签名、结构体成员、形参的 `const` 修饰**同样要以本树头文件为准。
 - 这类问题在本基线一律是**硬失败**（`-Werror`），不会静默降级；看到
   `incompatible-pointer-types` 就按「本树头文件里的真实原型」改，不要去动编译选项。
+
+## 十六、分区表读到了却在解析器里空指针崩溃；挂根方式从 `root=mtd:` 改为 ubiblock（2026-12-14，第七次真机）
+
+刷入第十五节修好签名的固件后，内核第一次完整跑起来（识别 Redmi AX5、串口 console、4 核 SMP 都正常），但暴露出两个**连在一起**的根挂载问题，都已修。
+（来源：2026-12-14 19:54 PuTTY 全量日志，含 U-Boot `smeminfo` 与一次内核崩溃。）
+
+**进展（先确认好的部分）**
+
+- `Machine model: Redmi AX5`、`earlycon: msm_serial_dm0 at MMIO 0x078b1000`、4 核 PSCI 起来、配置校验全绿。
+- SMEM 分区表这次**真的读到了**：`qcom-smem: 分区表已读到 version=4 len=21 ...`（U-Boot 侧也是
+  `smem ram ptable found: ver: 2 len: 4`，RAM 表；flash 分区表项是 version 4、21 个分区）。
+
+**坑 1：把 424 项降级为「可选」后，仍无条件解引用它，空指针崩溃**
+
+- 现象：分区表打印之后立刻
+  `Unable to handle kernel paging request at virtual address fffffffe`，
+  `pc : parse_qcom_smem_partitions+0x128`、`r4: fffffffe`，`Kernel panic`。
+- 根因：4.14 原版逻辑里，SMEM 项 421（flash type）/ 424（block size）是**硬门槛**，读不到就
+  提前 `return`，所以走到后面 `*smem_blksz` 时该指针必然有效。上一轮为「IPQ6018 不提供 421/424」
+  把这两项降级成「读不到就告警、继续」，**却漏改了后面 `size/start * (*smem_blksz)`**：
+  读不到 424 时 `smem_blksz` 是 `ERR_PTR(-ENOENT)`，小端 32 位下低 32 位正是 `0xfffffffe`，
+  解引用即访问 `0xfffffffe` —— 与崩溃 PC 偏移、r4 完全吻合。
+- 修法（只动解析器内部）：
+  - 引入本地 `u64 blksz`；读得到 424 用它，并与 `master->erasesize` 比对（不一致告警）；
+  - 读不到则 `blksz = master->erasesize`（NAND 上 SMEM flash_block_size 本就等于擦除块；
+    本机 U-Boot `smeminfo` 打印 `flash_block_size=0x20000=131072`，与 erasesize 一致）；
+  - 后续 `size/offset` 一律乘本地 `blksz`，绝不再解引用错误指针；
+  - 顺带按 `len` 做 `1..SMEM_PARTS_MAX` 合法性守卫，并用 `(u64)` 转换后再乘。
+- 教训：**「把一个硬门槛改成可跳过」时，必须把所有依赖该门槛副作用（指针已有效）的下游使用点一起改**；
+  不能只改 `return`，否则等于把错误指针带到后面才崩。
+
+**坑 2：`root=mtd:ubi_rootfs` 是私有挂根，实证能启动的同源固件走的是 ubiblock**
+
+- 早先 dts 写 `root=mtd:ubi_rootfs`（断言「QSDK 基线原生按 UBI 卷名挂根」），并明文
+  「不要再改成 /dev/ubiblock0_1，否则卡在 Waiting」。这次用**实证能启动**的同源固件反查，结论相反：
+- 证据（对 `backup/Nwrt-ipq6018-redmi_ax5-ap.bin` 解卷 → 抽 FIT 内核 → `extract-ikconfig`）：
+  - 它与本仓同构：`ipq60xx_32` / `arm_cortex-a7_neon-vfpv4` / Linux-5.4.164；
+  - 内核配置 **`CONFIG_MTD_UBI_BLOCK=y`**，另含 `CONFIG_MTD_ROOTFS_ROOT_DEV=y`；
+  - chosen 只有 `bootargs-append = " root=/dev/ubiblock0_1 swiotlb=1 coherent_pool=2M"`；
+  - 内核二进制里有 `ubiblock: device ubiblock%d_%d (%s) set to be root filesystem`，
+    说明 init 处理 `root=` 时会**自动建** ubiblock，无需 `ubi.block=` 或预建脚本。
+- 卷布局两边一致（U-Boot `smeminfo` 实证）：MTD 分区名 **rootfs**；其 UBI 卷
+  vol0=`kernel`、**vol1=`ubi_rootfs`**（squashfs）、vol2=`rootfs_data`。
+  `root=/dev/ubiblock0_1` 里的 `0_1` = UBI 设备 0、vol_id 1，正好是 ubi_rootfs。
+- 修法（三处一起，缺一仍挂不上）：
+  1. `config-default` 加 `CONFIG_MTD_UBI_BLOCK=y`（上游默认关，且与 FASTMAP 互斥；FASTMAP 当前为 n）；
+  2. dts 主 bootargs 改为
+     `console=ttyMSM0,115200n8 ubi.mtd=rootfs root=/dev/ubiblock0_1 rootfstype=squashfs rootwait`；
+  3. `verify-kernel-config.sh` 增加 `MTD_UBI_BLOCK` 硬校验，并把 bootargs 断言从
+     「禁止 ubiblock0_1」翻转为「必须同时有 `ubi.mtd=rootfs` 与 `root=/dev/ubiblock0_1`」。
+- 早前「ubiblock 默认不自动建块、会卡在 Waiting」的说法作废：那是**没开 `CONFIG_MTD_UBI_BLOCK`**
+  时的现象；开了之后内核按 `root=` 自动建块。判据要以**同构、已实机启动**的固件配置为准，
+  不能只凭记忆里的内核行为下结论。
+
+**刷机后串口应看到的成功序列（自测点）**
+
+- `Creating 21 MTD partitions on ...` 并列出 `0:SBL1` … `rootfs`（mtd 编号以实际为准）；
+- `ubi0: attaching mtdX`（X = 名为 rootfs 的分区）成功；
+- `ubiblock: device ubiblock0_1 (...) set to be root filesystem`；
+- `VFS: Mounted root (squashfs filesystem) readonly on device 254:1`，随后进入用户态 init。
+- 若停在 `SMEM partition magic invalid`：IPQ6018 的 flash 分区表不在项 9，需改走设备树写死分区表；
+  若停在 `Unable to read partition table from SMEM`：是 SMEM 驱动层读不到，与本解析器无关。

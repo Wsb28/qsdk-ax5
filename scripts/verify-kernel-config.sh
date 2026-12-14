@@ -151,7 +151,7 @@ check_on SERIAL_CORE_CONSOLE "串口 console 支撑"
 check_on SERIAL_EARLYCON     "earlycon 支撑"
 check_on TTY                 "TTY 层（通用配置提供）"
 
-echo "== 根挂载（SMEM 分区表 -> UBI attach -> squashfs -> 按卷名挂根） =="
+echo "== 根挂载（SMEM 分区表 -> UBI attach rootfs -> ubiblock0_1 -> squashfs） =="
 # 真机日志实证卡点（2026-12-14 11:54）：NAND 整片识别正常，但没有「Creating N MTD
 # partitions」；ubi.mtd=1 -> cannot open mtd 1, error -19（mtd1 这个编号都不存在），
 # ubi.mtd=rootfs -> error -2，最后 Waiting for root device。
@@ -167,6 +167,7 @@ check_on MTD_QCOM_SMEM_PARTS "QCA SMEM 分区解析器；缺它只认整片 NAND
 check_on QCOM_SMEM           "MTD_QCOM_SMEM_PARTS 的硬依赖（读共享内存里的分区表）"
 check_on QCOM_SCM            "QCOM_SMEM 的硬依赖（安全调用通道）"
 check_on MTD_UBI             "UBI 卷（kernel / ubi_rootfs / rootfs_data）"
+check_on MTD_UBI_BLOCK       "把 ubi_rootfs 卷导出成只读块设备 /dev/ubiblock0_1（root= 挂根必需，同源 Nwrt 实证）"
 check_on SQUASHFS            "rootfstype=squashfs 的解压器"
 
 # 只校验「配置开关打开」不够：解析器要被真的编进去，且设备树 partitions 的 compatible
@@ -254,19 +255,23 @@ else
 		fi
 	done
 	# bootargs 断言（真机日志：解析器没编进去时无任何分区，ubi.mtd=1 报 -19、
-	# ubi.mtd=rootfs 报 -2）。解析器打开后 UBI 分区名是标准 rootfs，必须写 ubi.mtd=rootfs。
-	# 只匹配真正的属性赋值（bootargs = "..." 或 bootargs-append = "..."），注释里出现
-	# ubiblock0_1 这个词（用于说明"不要再用"）不算数，避免误报。
+	# ubi.mtd=rootfs 报 -2）。解析器打开后 UBI 分区名是标准 rootfs，attach 用 ubi.mtd=rootfs；
+	# 挂根走 ubiblock：root=/dev/ubiblock0_1（vol_id=1，卷名 ubi_rootfs），以同源 Nwrt
+	# 实机可启动的内核配置为准，且需 CONFIG_MTD_UBI_BLOCK=y（上面已硬校验）。
+	# 只匹配真正的主 bootargs 属性赋值，注释里出现 ubiblock0_1 不算数，避免误报。
 	BOOTARGS_DTS="$KTREE/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts"
 	if [ -f "$BOOTARGS_DTS" ]; then
-		if grep -qE 'bootargs(-append)?[[:space:]]*=[[:space:]]*"[^"]*ubiblock0_1' "$BOOTARGS_DTS"; then
-			printf '  [FAIL] bootargs 仍把根设备写成 /dev/ubiblock0_1，应回到 mtd:ubi_rootfs\n'
+		# 挂根走 ubiblock（2026-12-14 以同源 Nwrt 实证为准）：必须同时有
+		# ubi.mtd=rootfs（attach）与 root=/dev/ubiblock0_1（挂 vol_id=1 的 squashfs）。
+		# 只匹配真正的属性赋值，不匹配注释。
+		if ! grep -qE 'bootargs[[:space:]]*=[[:space:]]*"[^"]*root=/dev/ubiblock0_1([[:space:]"]|$)' "$BOOTARGS_DTS"; then
+			printf '  [FAIL] bootargs 缺 root=/dev/ubiblock0_1（ubiblock 挂根），且需 CONFIG_MTD_UBI_BLOCK=y\n'
 			FAIL=1
-		elif grep -qE 'bootargs[[:space:]]*=[[:space:]]*"[^"]*ubi\.mtd=rootfs' "$BOOTARGS_DTS"; then
-			printf '  [OK]   bootargs 用 ubi.mtd=rootfs（SMEM 分区表的标准 UBI 分区名）\n'
+		elif ! grep -qE 'bootargs[[:space:]]*=[[:space:]]*"[^"]*ubi\.mtd=rootfs' "$BOOTARGS_DTS"; then
+			printf '  [FAIL] bootargs 缺 ubi.mtd=rootfs，内核将无法 attach UBI 分区\n'
+			FAIL=1
 		else
-			printf '  [FAIL] 主 bootargs 缺 ubi.mtd=rootfs，内核将无法 attach UBI 分区\n'
-			FAIL=1
+			printf '  [OK]   bootargs：ubi.mtd=rootfs + root=/dev/ubiblock0_1（ubiblock 挂根，同源 Nwrt 实证）\n'
 		fi
 	fi
 	if [ -f "$KTREE/arch/arm/boot/Image" ] || [ -f "$KTREE/arch/arm/boot/zImage" ]; then
