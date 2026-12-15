@@ -46,6 +46,7 @@ CONFIG_PACKAGE_luci-lib-nixio=y
 CONFIG_PACKAGE_luci-lib-ipkg=y
 CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
 CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
+CONFIG_LUCI_LANG_zh_Hans=y
 
 # --- 有线最小集（同阶段一）：无线出问题时机器仍能登录、仍有网口 ---
 CONFIG_PACKAGE_kmod-qca-nss-dp=y
