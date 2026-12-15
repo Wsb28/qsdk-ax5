@@ -923,4 +923,38 @@ wifi_3_0.ko   -> qca_ol,qdf,qca-nss-drv,umac,cfg80211
 | `qdf` 都失败，报 `Unknown symbol ... cfg80211_*` | 缺 `kmod-cfg80211-linux`，或 `CONFIG_CFG80211` 被内建而不是模块 |
 | 模块都在，却没有 `wlan0` / `wlan1` | 查 `/lib/firmware/IPQ6018/` 是否在位；用 `cfg80211tool` 枚举 radio |
 | `ubiattach` 报错、`WIFI_FW` 下 `ln` 失败 | 21.4 的正常表现，不是故障 |
+| 模块都在，LuCI 两个 radio 都显示 `Generic 802.11bg / Device is not active` | 21.7：模块加载链在内核符号处断了，未真正拉起基带 |
+| `insmod ipq_cnss2` 报 `Unknown symbol rproc_boot / qmi_handle_init / pcie_set_link_* / mhi_*` | 21.7：缺 WCSS remoteproc/QMI/PCIe/MHI 内核符号 |
+| `qdf: Unknown symbol page_address (err -2)` | 21.7：32 位内核没开 `CONFIG_HIGHMEM`，page_address 不导出 |
+| `NSS core->probe: request_firmware ... -12` 且串口刷 `******FW ini file not found******` | 21.7：`CONFIG_IPQ_MEM_PROFILE` 未设 256，DTS 落到大内存布局、无 `MP_256` 节点 |
+
+### 21.7 阶段二首刷：射频是 Generic 802.11bg、Device not active（2026-12-15 真机定位）
+
+现象是模块包确实进了系统（LuCI 长出 wifi0/wifi1 和预置 SSID），但两个射频都不工作。
+串口日志里加载链从第一环就断，根因全在**内核配置**，与启动参数、DTS 无线节点无关（节点由
+基线 `ipq6018.dtsi` 经 `#include` 提供，`wifi0` 默认 `status="ok"`）：
+
+- `qdf: Unknown symbol page_address (err -2)`：ARM 上 `page_address()` 只有开了
+  `CONFIG_HIGHMEM` 才是可导出的函数；通用差量里恰好写了 `# CONFIG_HIGHMEM is not set`。
+  `qdf.ko` / `qca_ol.ko` 都硬引用它。
+- `ipq_cnss2` 的 `rproc_*` / `qmi_*` / `mhi_*` / `pcie_set_link_speed/width` 未解析：
+  需要 WCSS 基带远程处理器闭包 `CONFIG_QCOM_Q6V5_WCSS`（自动 select Q6V5_COMMON /
+  RPROC_COMMON / MDT_LOADER / SCM / MFD_SYSCON）+ `CONFIG_QCOM_SYSMON`（select
+  QMI_HELPERS）+ `CONFIG_REMOTEPROC` + glink/rpmsg，以及 `CONFIG_PCIE_QCOM` 与
+  `CONFIG_MHI_BUS`。`insmod` 会解析模块全部未定义符号，内置 wifi0 虽走 platform 总线，
+  PCI/MHI 符号不满足时整个模块仍加载不进来。
+- `NSS ... request_firmware -12 (ENOMEM)` 与 `******FW ini file not found******` 同根：
+  设备是 256MB 内存，必须设 int 型 **`CONFIG_IPQ_MEM_PROFILE=256`**。该值经
+  `scripts/Makefile.lib` 给 DTC 注入 `-D__IPQ_MEM_PROFILE_256_MB__`，才会：
+  1) 让 `ipq6018-memory.dtsi` 选 256MB 内存/预留布局（NSS 在固定 `0x40000000` 拿到 8MB
+     carveout，否则装固件申请内存失败 -12）；2) 在设备树根生成 `MP_256` 节点，
+     `qcawifi.sh` 据此选 `firmware_rdp_feature_512P.ini`，没有该节点就刷 FW ini not found。
+  注意这是 int 符号，写 `# ... is not set` 无效，必须 `=256`。
+- `IPCRTR` 控制面：DTS `q6v5_wcss` 下 `glink-edge/qrtr_requests` 通道由 `CONFIG_QRTR` +
+  `CONFIG_QRTR_SMD`（`net/qrtr/smd.c`，走通用 rpmsg，glink 同样适用）承载，缺了即使模块
+  加载成功，`cnssdaemon` 与基带的 AF_QRTR 通信也起不来。
+
+以上符号已统一落在子目标 `ipq60xx_32/config-default`（随 overlay 对全部阶段生效），
+启用前先移除通用差量里对 `HIGHMEM` / `QCOM_Q6V5_COMMON` / `QCOM_SYSMON` 的显式关闭，
+否则取值互相打架。
 
