@@ -25,8 +25,10 @@
 // "#if defined(__CNSS2__)" 那段自动注入——该宏本应由 scripts/Makefile.lib 在 CONFIG_CNSS2=y
 // 时给 DTC 传 -D，但本 32 位外部内核树构建实测没作用到最终 DTB（实机缺 bdf-addr 导致
 // cnss2 ASSERT/panic，连无条件的 root qcom,board-id 一并缺失）。故 cnss2 需要的属性改由
-// 本文件**板级显式补全**：root qcom,board-id（chosen 块后）与文末 &wifi0 块（mem-region /
-// tgt-mem-mode / bdf-addr / caldb-addr / caldb-size），取值对齐能出无线的 Nwrt 同源 DTB。
+// 本文件**板级显式补全**：root qcom,board-id（属性区、chosen 之前）与文末 &wifi0 块
+// （mem-region / tgt-mem-mode / bdf-addr / caldb-addr / caldb-size），取值对齐能出无线的
+// Nwrt 同源 DTB。注意 wifi0 **不要**写 qcom,board_id，否则 cnss2 会改加载 bdwlan.b08
+// （包内不存在）而非兜底 bdwlan.bin，详见文末 &wifi0 注释（2026-12-16 第四轮订正）。
 //
 // 来源：本文件整理自 xmb505/ax5-32bit-wrt（Redmi-AX5 分支）；2026-12-16 已真机验证到
 // cnss2/Q6/QMI 全部起来、仅缺上述设备树属性的阶段。
@@ -116,9 +118,18 @@
 	 *   wcnss/etr 节点基线已带 no-map，reg 合并即可，无需重复写 no-map。
 	 */
 	reserved-memory {
-		/* 先删默认(512MB)档落在 0x50100000 的 m3_dump（该地址在本机 256MB
-		 * 物理内存之外），再在 256MB 档的 0x4d400000 重建。/delete-node/
-		 * 必须写在本块任何子节点之前（与 dtc「属性/指令先于子节点」一致）。 */
+		/* 先删掉与 256MB 布局冲突的旧 m3_dump，再在 0x4d400000 重建。
+		 * /delete-node/ 必须写在本块任何子节点之前（dtc 要求指令/属性先于子节点）。
+		 *
+		 * 2026-12-16 第四轮订正：实机最终 DTB 里残留并与 wcnss 重叠的是
+		 *   m3_dump@4b600000 (0x4b600000--0x4b700000)，内核启动即报
+		 *   "OF: reserved mem: OVERLAP DETECTED! wcnss@4ab00000(..0x4d300000)
+		 *    overlaps with m3_dump@4b600000"。
+		 * 该地址不在公开基线 ipq6018-memory.dtsi 三档里（256/512/默认=4d4/4e3/5010），
+		 * 是本编译内核树私有 memory 配置给出的节点名，故以实机 DTB 为准按 4b600000 删除；
+		 * 同时兜底删掉公开默认档可能存在的 50100000，二者至多命中一个，未命中的为空操作。
+		 * 删不存在的节点 dtc 不报错（最多 warning），安全。 */
+		/delete-node/ m3_dump@4b600000;
 		/delete-node/ m3_dump@50100000;
 
 		q6_region: wcnss@4ab00000 {
@@ -412,12 +423,15 @@
 	qcom,bdf-addr = <0x4ABC0000 0x4ABC0000 0x4ABC0000 0x0 0x0 0x0>;
 	qcom,caldb-addr = <0x4B500000 0x4B500000 0x4B500000 0x0 0x0 0x0>;
 	qcom,caldb-size = <0x480000>;
-	/* 2026-12-16 第三轮订正：cnss2 区分板型读的是**下划线**属性
-	 * "qcom,board_id"（对 ipq_cnss2.ko 反查字符串与 cnss_set_board_id 证实），
-	 * 不是根节点基线写的连字符 "qcom,board-id"——后者驱动根本不读，故实机一直
-	 * 打印 INFO 级 "No board_id in device tree for QCA6018" / device_id 0xfffd。
-	 * 该缺失只走默认值、非致命（Nwrt 参考 DTB 也只有连字符版本照样出无线），
-	 * 这里在 wifi 平台节点显式补下划线版本消除告警、锁定 8=QCA6018 板型。 */
-	qcom,board_id = <0x8>;
+	/* 2026-12-16 第四轮订正（推翻第三轮补的 qcom,board_id，必须删除）：
+	 * cnss2 下载 BDF 时，会拿 wifi0 节点下划线属性 qcom,board_id 的**数值**去拼文件名
+	 * "IPQ6018/bdwlan.b%02d"。第三轮在这里补的 qcom,board_id=<0x8> 让驱动改去找
+	 * bdwlan.b08，而固件包 /lib/firmware/IPQ6018/ 只有 b00..b40 的零散板型 +
+	 * 兜底 bdwlan.bin（能出无线的 Nwrt 同源 DTB 的 wifi0 节点**根本没有** qcom,board_id，
+	 * 根节点那条连字符 qcom,board-id 驱动不读）。于是实机：
+	 *   "Downloading BDF: IPQ6018/regdb.bin size 24348"（regdb 成功）
+	 *   "Failed to load BDF: IPQ6018/bdwlan.b08" -> ASSERT at line 1571 -> panic。
+	 * 删掉该属性后，board_id 回落到驱动默认无效值(0xff/0xfffd)，cnss2 改加载兜底
+	 * bdwlan.bin（包内存在），与 Nwrt 路径一致。"No board_id" 仅 INFO、非致命。 */
 	status = "ok";
 };

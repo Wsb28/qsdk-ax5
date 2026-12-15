@@ -1192,3 +1192,47 @@ cnss: ERR: ASSERT at line 4064 ... -> kernel panic -> Rebooting in 3 seconds
 - `check-dts-order.py` 对 arm/arm64 两份 dts 均 OK；大括号配平；三段地址邻接断言通过。
 - C 级 / 真机仍待 CI 全量编译与上机：预期不再出现 `Need more memory`、`No board_id`，
   cnss2 完成 FW ready 后出现 wlan 接口。
+
+---
+
+## 21.12 （2026-12-16 第四轮真机订正）BDF 误找 bdwlan.b08 + m3_dump 重叠
+
+21.10 补的 wifi0 `qcom,board_id=<0x8>` 与 21.11-B 删错名字的 m3_dump，在第四轮真机
+日志里各自暴露，均已修掉。这一轮证明内存关已通过，崩溃推进到 BDF 下载。
+
+### A. 致命：cnss2 改加载不存在的 bdwlan.b08（推翻 21.10 末尾「补下划线 board_id」）
+
+- 第四轮日志（两次启动复现）：
+  - `More memory is reserved. Reserved size 0x2800000, Requested size 0x2740000.` —— 仅
+    **WARNING**，21.11 的 `Need more memory` 已消失，内存预留合格（预留 40MB > 请求 39.25MB）。
+  - `Downloading BDF: IPQ6018/regdb.bin, size: 24348`（regdb 成功）紧接
+    `Failed to load BDF: IPQ6018/bdwlan.b08` → `ASSERT at line 1571` → undefined instruction panic。
+- 根因：cnss2 下载板级数据时，只要 wifi0 节点存在下划线属性 `qcom,board_id`，就用它的数值
+  按格式串 `%sbdwlan.b%02x` 拼文件名（= `bdwlan.b08`）。21.10 补的 `<0x8>` 正是这个诱因。
+  固件包 `/lib/firmware/IPQ6018/` 只有 b00..b40 的零散板型文件 + 兜底 `bdwlan.bin`，**没有 b08**。
+- 对 `ipq_cnss2.ko` 反查字符串确认两条分支：有 board_id 走 `bdwlan.b%02x`，无 board_id 走
+  兜底 `bdwlan.bin`。能出无线的 Nwrt 同源 DTB 的 wifi0 节点**根本没有** `qcom,board_id`，
+  其根节点连字符 `qcom,board-id` 驱动不读——所以它走兜底 bdwlan.bin 成功。
+- 修法：从 `&wifi0` **删除** `qcom,board_id = <0x8>;`（根节点连字符属性保留）。删除后
+  board_id 回落无效值、驱动加载包内存在的 `bdwlan.bin`（已与 Nwrt ref-assets 对 md5 一致）。
+  `No board_id` / device_id 0xfffd 仍只是 INFO，非致命。
+- 教训：INFO 级告警能消则消，但不能用会改变驱动文件选择行为的属性去「消」。
+
+### B. reserved-memory OVERLAP：实机残留节点名是 m3_dump@4b600000，不是 50100000
+
+- 第四轮日志启动即报：
+  `OF: reserved mem: OVERLAP DETECTED! wcnss@4ab00000 (..0x4d300000) overlaps with
+   m3_dump@4b600000 (0x4b600000--0x4b700000)`。
+- 21.11-B 按公开基线三档（256/512/默认=4d4/4e3/5010）写的 `/delete-node/ m3_dump@50100000;`
+  **没命中**：本机实际编译用内核树给出的旧节点 unit-address 是 `4b600000`（公开基线无此地址，
+  属该内核树私有 memory 配置），旧节点没被删掉，仍占在 wcnss 区内造成重叠。
+- 修法：以实机 DTB 为准改为 `/delete-node/ m3_dump@4b600000;`，并保留
+  `/delete-node/ m3_dump@50100000;` 作公开默认档兜底；两条都写在 reserved-memory 块任何
+  子节点之前。删不存在的节点 dtc 仅空操作/警告，安全。随后在 0x4d400000 重建 1MB m3_dump 不变。
+
+### 验证
+
+- `check-dts-order.py` 对修改后 arm64 dts OK；大括号配平（52/52）；无「属性形态」的
+  `qcom,board_id =` 残留（grep 命中仅注释）；wcnss/etr/m3 三段地址紧邻不重叠断言通过。
+- 真机仍待上机：预期不再出现 OVERLAP 与 `bdwlan.b08`，cnss2 改加载 `bdwlan.bin` 完成
+  FW ready，随后出现 wlan 接口。
