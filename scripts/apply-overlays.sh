@@ -105,6 +105,21 @@ if [ "$DRY_RUN" = "0" ]; then
 		check_one "package/network/services/nwrt-wifi/Makefile"
 		check_one "package/network/services/nwrt-wifi/files/rootfs.tgz"
 
+		# 设备树结构守卫：同一节点块内属性必须全部先于子节点。dtc 一旦遇到「属性写在
+		# 子节点之后」就以 FATAL 中止整次 dtb 构建（Properties must precede subnodes /
+		# Unable to parse input tree），而这种错在 diff 里几乎看不出来，代价却是一整轮
+		# 全量编译。板级覆盖 dtsi 的同一属性（status/interrupt-parent 等）属常规写法，
+		# 跨块合并不算违规。
+		for _dts in \
+			"$OVERLAY/qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts" \
+			"$OVERLAY/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts" \
+			"$OVERLAY/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi"; do
+			[ -f "$_dts" ] || continue
+			command -v python3 >/dev/null 2>&1 || die "DTS 结构守卫需要 python3"
+			python3 "$SELF_DIR/check-dts-order.py" "$_dts" \
+				|| die "设备树结构不合规：属性必须写在子节点之前（见上）"
+		done
+
 		# 预编译无线栈整包校验。这是 10 MB 的二进制 tar：被 Git 做换行转换、
 		# 传输截断，或被人换成另一个包，都不该继续往下编 —— 一路走到真机才看到
 		# "insmod: invalid module format" 的代价太高。这里按 sha256 卡死。

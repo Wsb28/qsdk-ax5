@@ -54,7 +54,9 @@ jobs:
             "overlay/qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts" \
             "overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts" \
             "overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi" \
-            "overlay/qca/src/linux-5.4/drivers/mtd/parsers/qcom_smem_part.c" ; do
+            "overlay/qca/src/linux-5.4/drivers/mtd/parsers/qcom_smem_part.c" \
+            "overlay/package/network/services/nwrt-wifi/Makefile" \
+            "overlay/package/network/services/nwrt-wifi/files/rootfs.tgz" ; do
             test -f "$f" || { echo "缺失：$f"; exit 1; }
           done
           # 本基线的内核是外部内核树：OpenWrt 不复制 target/linux/*/files/，
@@ -63,6 +65,33 @@ jobs:
             echo "overlay/target/linux/ipq60xx/files 已失效（外部内核树不复制 files/），请移到 overlay/qca/src/linux-5.4/ 下"
             exit 1
           fi
+
+      - name: 设备树结构（属性必须先于子节点）
+        run: |
+          set -e
+          # dtc 遇到「属性写在子节点之后」会 FATAL 中止整次 dtb 构建；这类错在 diff 里
+          # 几乎看不出来，却要烧一整轮全量编译，故在 push 阶段秒级拦下。
+          python3 scripts/check-dts-order.py \
+            overlay/qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts \
+            overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts \
+            overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi
+
+      - name: nwrt-wifi 预编译整包校验（sha256 + 内容抽样）
+        run: |
+          set -e
+          # 阶段二的无线全靠这 10 MB 整包。它被 Git 换行转换、传输截断或被人换成
+          # 另一个包，都不该进到全量编译 —— 真机 insmod 报 invalid module format 时
+          # 才发现，代价是一次几小时的编译加一轮刷机。这里在 push 阶段就卡死。
+          f="overlay/package/network/services/nwrt-wifi/files/rootfs.tgz"
+          want="602a3a2f70ad6b8cc9665e25894d9c4f793cc1656c9c7a6d95681b35c7259646"
+          got="$(sha256sum "$f" | awk '{print $1}')"
+          [ "$got" = "$want" ] || { echo "rootfs.tgz 校验失败：期望 $want，实际 $got"; exit 1; }
+          for w in ./lib/modules/5.4.213/qca_ol.ko ./lib/modules/5.4.213/umac.ko \
+                   ./lib/modules/5.4.213/wifi_3_0.ko ./lib/firmware/IPQ6018/q6_fw.mdt \
+                   ./usr/sbin/cfg80211tool ./lib/wifi/qcawifi.sh ; do
+            tar -tzf "$f" | grep -qxF "$w" || { echo "rootfs.tgz 内缺少 $w"; exit 1; }
+          done
+          echo "nwrt-wifi 整包校验通过（sha256 与内容抽样均匹配）"
 
       - name: image/Makefile 的 recipe 行必须以 tab 缩进
         run: |
@@ -86,7 +115,7 @@ jobs:
       - name: 关键脚本齐全
         run: |
           set -e
-          for f in scripts/patch-vendor-tree.sh scripts/patch-kernel-config-stage.sh scripts/verify-kernel-config.sh; do
+          for f in scripts/patch-vendor-tree.sh scripts/patch-kernel-config-stage.sh scripts/verify-kernel-config.sh scripts/check-dts-order.py; do
             test -f "$f" || { echo "缺失：$f"; exit 1; }
           done
 

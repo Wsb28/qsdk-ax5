@@ -1070,7 +1070,7 @@ PC is at _7+0x7f8/0x924 [ipq_cnss2]   Workqueue: cnss_driver_event
 
 **修法（不依赖脆弱的 Kconfig→DTC 宏注入，板级显式补全）**，落在 `ipq6018-ax5.dts`：
 
-1. 根节点 chosen 块后补一行 `qcom,board-id = <0x8 0x0>;`（8 = QCA6018 板型）。
+1. 根节点**属性区**（`chosen` 子节点**之前**）补一行 `qcom,board-id = <0x8 0x0>;`（8 = QCA6018 板型）。注意必须早于本节点内任何子节点，否则 dtc 报 `Properties must precede subnodes` 并中止整次 dtb 构建（见 21.11）。
 2. 文末新增 `&wifi0 { ... }` 引用块，显式给：
    `mem-region = <&q6_region>;`（注意是 cnss2 私有属性名 **mem-region**，不是标准的 memory-region）、
    `qcom,tgt-mem-mode=<2>`、`qcom,bdf-addr=<0x4ABC0000 0x4ABC0000 0x4ABC0000 0 0 0>`、
@@ -1086,3 +1086,49 @@ FDT magic d00dfeed），用自写 DTB 解析器读出 `wifi@c000000` 的权威�
 
 **旁注**：日志里 `cnss_register_subsys: Failed to get rproc handle 0` 出现在 remoteproc 上电**之前**，
 随后 remoteproc 正常 `powering up`/QMI connected，属注册时序噪声，不是本次 panic 原因，不必处理。
+
+### 21.11 板级 DTS 补属性写到了子节点之后：整个 dtb 构建 FATAL 中止（2026-12-16，阶段二重编 CI）
+
+阶段二重编（`build-full.yml`）在设备树处直接失败，报错：
+
+```
+  DTC     arch/arm/boot/dts/ipq6018-ax5.dtb
+Error: ./scripts/dtc/include-prefixes/arm64/qcom/ipq6018-ax5.dts:89.2-28 Properties must precede subnodes
+FATAL ERROR: Unable to parse input tree
+make[6]: *** [scripts/Makefile.lib:302: arch/arm/boot/dts/ipq6018-ax5.dtb] Error 1
+make: *** [.../toplevel.mk:254: world] Error 2
+```
+
+**根因**：21.10 的修法把 `qcom,board-id` 加进了根节点 `/ { ... }`，但落在了 `chosen { ... }`
+子节点**之后**。dtc 的规则是：**同一节点块内，属性必须全部先于子节点**，于是第 89 行那条属性被判违规，
+parse 阶段就 FATAL，整次 `world` 中止（没有产出任何固件）。
+
+**正确写法**：属性放回根节点属性区（`#address-cells` / `#size-cells` / `compatible` 那一簇），
+即 `chosen` 子节点之前。
+
+**一个容易忽略的边界**：dtc 的顺序检查按「每个 `{ }` 块内的书写顺序」判定，**跨块合并不算违规**。
+
+- dtsi 的 `/ { ... }`（根属性 + 一大串子节点）先展开，本 dts 的 `/ { ... }` 再 merge；
+- 本 dts 的 `/ { }` 块内只要「属性在前、子节点在后」即可；
+- 板级覆盖 dtsi 的同名属性（`interrupt-parent`、`status`、`qcom,board-id` 等）是常规写法，
+  dtc 以「后写覆盖先写」处理，**不会**报重复。
+
+**另一个必须记住的后果**：DTC 在 parse 阶段 FATAL 时，**根本不会再往下做 label 与属性检查**。
+所以本次失败里像 `&wifi0`、`&q6_region` 这类新引用其实**从未被验证过**——修好顺序后才会真正检查
+它们。本次已离线核对：`wifi0` 与 `q6_region` 两个 label 在基线 `ipq6018.dtsi` / `ipq6018-memory.dtsi`
+里均存在，且 `qcom,bdf-addr`/`qcom,caldb-addr`/`qcom,caldb-size`/`mem-region` 四个属性名与
+基线 dtsi `#if defined(__CNSS2__)` 段**逐字一致**，取值（0x4ABC0000 / 0x4B500000 / 0x480000）也一致。
+
+**已加的守卫**（把这类错挡在秒级、不再烧全量编译）：
+
+- 新增 `scripts/check-dts-order.py`：用与 dtc 相同的规则做静态检查，只依赖 Python3 标准库；
+- `build.yml` 的 selfcheck 新增一步「设备树结构（属性必须先于子节点）」，push / PR 阶段秒级拦下；
+- `apply-overlays.sh` 在铺入校验段对三个 dts/dtsi 也各跑一遍，全量编译路径同样兜底。
+
+离线自检（对修复前的文件会精确指到第 89 行 `qcom,board-id`）：
+
+```
+python3 scripts/check-dts-order.py \
+  overlay/qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts \
+  overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts
+```

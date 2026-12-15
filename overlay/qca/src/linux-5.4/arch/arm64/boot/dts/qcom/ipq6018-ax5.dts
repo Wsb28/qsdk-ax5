@@ -45,6 +45,14 @@
 	qcom,msm-id = <0x192 0x0>;
 	interrupt-parent = <&intc>;
 
+	/* 阶段二补遗（2026-12-16 真机串口日志定位）：cnss2 从根节点读 qcom,board-id
+	 * 区分板型，缺失时打印 "No board_id in device tree for QCA6018"（实机实测）。
+	 * 基线 ipq6018.dtsi 根节点本有无条件的 <0x8 0x0>，但本机构建出的 DTB 未带上，
+	 * 故板级显式落定，取值与能出无线的 Nwrt 同源固件 DTB 一致（8=QCA6018 板型）。
+	 * 注意：本属性必须写在 chosen 子节点之前——DTC 要求同层内属性全部先于子节点，
+	 * 否则报 'Properties must precede subnodes'（本次 CI 实证）。 */
+	qcom,board-id = <0x8 0x0>;
+
 	chosen {
 		stdout-path = "serial0:115200n8";
 
@@ -82,11 +90,6 @@
 		bootargs-append = " swiotlb=1 coherent_pool=2M earlycon ignore_loglevel";
 	};
 
-	/* 阶段二补遗（2026-12-16 真机串口日志定位）：cnss2 从根节点读 qcom,board-id
-	 * 区分板型，缺失时打印 "No board_id in device tree for QCA6018"（本次实机实测）。
-	 * 基线 ipq6018.dtsi 根节点本有无条件的 <0x8 0x0>，但本机构建出的 DTB 未带上，
-	 * 故板级显式落定，取值与能出无线的 Nwrt 同源固件 DTB 完全一致（8=QCA6018 板型）。 */
-	qcom,board-id = <0x8 0x0>;
 };
 
 &tlmm {
