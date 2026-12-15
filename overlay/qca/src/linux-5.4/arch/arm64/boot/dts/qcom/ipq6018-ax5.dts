@@ -90,6 +90,51 @@
 		bootargs-append = " swiotlb=1 coherent_pool=2M earlycon ignore_loglevel";
 	};
 
+	/* 阶段二补遗（2026-12-16 真机串口日志定位，第三轮订正）：
+	 *
+	 * 现象：qca-wifi/q6_fw 已正常加载、QMI 连通，但 cnss2 按 256MB 内存档
+	 *   （wifi0 的 qcom,tgt-mem-mode=<2>，实机日志 "device_id:0xfffd mem mode:[2]"）
+	 *   向平台请求 0x2740000（≈39.25MiB）FW 预留内存失败：
+	 *     "Error: Need more memory 0x2740000" -> ASSERT at line 4064 -> panic 重启。
+	 *
+	 * 根因：基线 ipq6018-memory.dtsi 的 reserved-memory 分三档，由预处理宏选择：
+	 *   __IPQ_MEM_PROFILE_256_MB__ -> wcnss 40MB(0x2800000)，wcnss 到 0x4d300000，
+	 *                                etr@0x4d300000/1MB，m3_dump@0x4d400000/1MB；
+	 *   __IPQ_MEM_PROFILE_512_MB__ -> wcnss 55MB(0x3700000)；
+	 *   无宏(#else，本机命中)      -> wcnss 85MB(0x5500000)，wcnss 到 0x50000000，
+	 *                                etr@0x50000000，m3_dump@0x50100000。
+	 *   本机是 256MB DDR（totalpages=57088≈223MiB，U-Boot 已按实 fixup memory），
+	 *   宏没作用到 DTB（与 cnss2 属性同源问题），wifi0 却已按 256MB 档(mode 2)算
+	 *   FW 预留窗口，于是和默认 512MB 摆放的 wcnss 预留区对不上 -> Need more memory。
+	 *   默认档的 etr@0x50000000 / m3_dump@0x50100000 本身也已落在 256MB 物理内存
+	 *   (0x40000000+0x10000000=0x50000000) 之外。
+	 *
+	 * 做法：不依赖 Kconfig->DTC 宏注入，板级把这三个节点显式覆盖成基线 256MB 宏
+	 *   分支的取值（与能出无线的 Nwrt 同源固件 DTB 逐字节一致）。同名节点在根级
+	 *   reserved-memory 下按 dtc 合并规则覆盖 reg；m3_dump 默认在 0x50100000（无
+	 *   label、且名字含地址），无法用同名合并，先 /delete-node/ 再在 0x4d400000 重建。
+	 *   wcnss/etr 节点基线已带 no-map，reg 合并即可，无需重复写 no-map。
+	 */
+	reserved-memory {
+		/* 先删默认(512MB)档落在 0x50100000 的 m3_dump（该地址在本机 256MB
+		 * 物理内存之外），再在 256MB 档的 0x4d400000 重建。/delete-node/
+		 * 必须写在本块任何子节点之前（与 dtc「属性/指令先于子节点」一致）。 */
+		/delete-node/ m3_dump@50100000;
+
+		q6_region: wcnss@4ab00000 {
+			reg = <0x0 0x4ab00000 0x0 0x02800000>;
+		};
+
+		q6_etr_region: q6_etr_dump@1 {
+			reg = <0x0 0x4d300000 0x0 0x100000>;
+		};
+
+		m3_dump@4d400000 {
+			no-map;
+			reg = <0x0 0x4d400000 0x0 0x100000>;
+		};
+	};
+
 };
 
 &tlmm {
@@ -367,5 +412,12 @@
 	qcom,bdf-addr = <0x4ABC0000 0x4ABC0000 0x4ABC0000 0x0 0x0 0x0>;
 	qcom,caldb-addr = <0x4B500000 0x4B500000 0x4B500000 0x0 0x0 0x0>;
 	qcom,caldb-size = <0x480000>;
+	/* 2026-12-16 第三轮订正：cnss2 区分板型读的是**下划线**属性
+	 * "qcom,board_id"（对 ipq_cnss2.ko 反查字符串与 cnss_set_board_id 证实），
+	 * 不是根节点基线写的连字符 "qcom,board-id"——后者驱动根本不读，故实机一直
+	 * 打印 INFO 级 "No board_id in device tree for QCA6018" / device_id 0xfffd。
+	 * 该缺失只走默认值、非致命（Nwrt 参考 DTB 也只有连字符版本照样出无线），
+	 * 这里在 wifi 平台节点显式补下划线版本消除告警、锁定 8=QCA6018 板型。 */
+	qcom,board_id = <0x8>;
 	status = "ok";
 };

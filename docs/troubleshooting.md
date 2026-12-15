@@ -1132,3 +1132,63 @@ python3 scripts/check-dts-order.py \
   overlay/qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts \
   overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts
 ```
+
+---
+
+## 21.12 阶段二第三轮：过了 bdf_addr 后 FW 请求内存失败（Need more memory 0x2740000）+ board_id 读取名是下划线
+
+21.10/21.11 修好 DTS 属性顺序、dtb 能编出、内核正常起、`qca_ol`/`ipq_cnss2` 与 Q6 固件
+（QMI WLFW service connected）都正常之后，实机两次启动稳定在新的一处 ASSERT：
+
+```
+cnss: INFO: No board_id in device tree for QCA6018
+cnss: INFO: device_id : 0xfffd mem mode : [2]
+cnss: ERR: Error: Need more memory 0x2740000
+cnss: DBG: memory snapshot for requested membufs:
+cnss: ERR: ASSERT at line 4064 ... -> kernel panic -> Rebooting in 3 seconds
+```
+
+这一轮有**两个独立问题，致命的是第二个**。
+
+### A. board_id 一直读不到的真正原因：属性名是下划线，不是连字符
+
+- 基线 `ipq6018.dtsi` 根节点第 20 行写的是连字符 **`qcom,board-id = <0x8 0x0>`**，21.10 也照此补。
+- 但对预编译 `ipq_cnss2.ko` 做字符串反查（`strings`/符号 `cnss_set_board_id`）证实：
+  驱动只读 **`qcom,board_id`（下划线）**，ko 内**不存在**连字符串，所以一直走
+  「INFO: No board_id」→ device_id 落 0xfffd 默认值。
+- 这条是 **INFO 级、非致命**：能出无线的 Nwrt 同源 DTB 里也只有连字符版本（FDT 解析全树
+  仅 1 处 `board` 属性），照样正常出无线。补它只是消除告警、锁定板型。
+- 修法：在 `&wifi0` 平台节点补标量 `qcom,board_id = <0x8>;`（驱动按 u32 变长数组读，
+  单元素合法；根节点连字符属性保留给 bootloader/其他消费者）。
+
+### B. 致命根因：tgt-mem-mode 已切 256MB 档，reserved-memory 却停在默认 512MB 摆放
+
+- wifi0 已有 `qcom,tgt-mem-mode=<2>`（日志 `mem mode:[2]` 证实），cnss2 按 256MB 档向
+  mem-region（`of_reserved_mem_lookup` 得到的 wcnss 预留区）请求 0x2740000（≈39.25MiB）
+  FW 连续内存；预留区布局对不上即 `Need more memory` → ASSERT。
+- 基线 `ipq6018-memory.dtsi` 的 reserved-memory 由预处理宏分三档（起始都在 0x4ab00000）：
+
+  | 档 | wcnss 尺寸 | wcnss 结束 | q6_etr_dump | m3_dump |
+  |---|---|---|---|---|
+  | 256MB(`__IPQ_MEM_PROFILE_256_MB__`) | 0x2800000(40MB) | 0x4d300000 | 0x4d300000/1MB | 0x4d400000/1MB |
+  | 512MB | 0x3700000(55MB) | … | … | … |
+  | **无宏 `#else`（本机命中）** | **0x5500000(85MB)** | **0x50000000** | **0x50000000** | **0x50100000** |
+
+- 本机是 256MB DDR（totalpages=57088≈223MiB；物理内存 0x40000000+0x10000000=0x50000000）。
+  默认档把 wcnss 顶到 RAM 尽头、etr@0x50000000 与 m3_dump@0x50100000 已落到物理内存之外；
+  而 cnss2 按 256MB 档算 FW 窗口，两者矛盾 → 预留不足。
+- 修法（板级显式覆盖，不依赖 Kconfig→DTC 宏注入）：在板级根块新增 `reserved-memory` 段，
+  - `wcnss@4ab00000`(label `q6_region`) 的 reg 覆盖为 `<0 0x4ab00000 0 0x02800000>`；
+  - `q6_etr_dump@1`(label `q6_etr_region`) 覆盖为 `<0 0x4d300000 0 0x100000>`；
+  - 默认档 `m3_dump@50100000` 无 label 且名字含地址，先 `/delete-node/ m3_dump@50100000;`
+    再在 0x4d400000 重建 `m3_dump@4d400000`（1MB，带 no-map）。
+  - 取值与基线 256MB 宏分支、Nwrt 参考 DTB **逐字节一致**；wcnss 结束 0x4d300000=etr 起、
+    etr 结束 0x4d400000=m3 起，三段紧邻且都在物理 RAM 内。
+  - `/delete-node/` 必须写在 `reserved-memory` 块内**第一个子节点之前**，否则触发
+    21.11 那条「属性/指令必须先于子节点」FATAL（结构守卫会一并拦）。
+
+### 验证
+
+- `check-dts-order.py` 对 arm/arm64 两份 dts 均 OK；大括号配平；三段地址邻接断言通过。
+- C 级 / 真机仍待 CI 全量编译与上机：预期不再出现 `Need more memory`、`No board_id`，
+  cnss2 完成 FW ready 后出现 wlan 接口。
