@@ -393,10 +393,11 @@ CONFIG_RPMSG_QCOM_GLINK_SMEM=y
 CONFIG_QCOM_SMP2P=y
 CONFIG_MFD_SYSCON=y
 
-# 4) PCI core + QCOM DWC + MHI：ipq_cnss2 还引用 pci_* / pcie_set_link_speed/width
-#    （后者由 QSDK 改过的 QCOM DWC 驱动导出）与 mhi_*（CONFIG_MHI_BUS）。
-#    insmod 会解析模块全部未定义符号，即使内置 wifi0 走 platform 总线，这两组不满足
-#    模块整体也加载不进来，故一并打开。PCIE_QCOM select PCIE_DW_HOST。
+# 4) PCI core + QCOM DWC + MHI：ipq_cnss2 引用 pci_* / mhi_*（CONFIG_MHI_BUS 提供
+#    mhi.o 全部 mhi_* 核心符号）。pcie_set_link_speed/width 不在任何 Kconfig 背后——
+#    公开基线 pcie-qcom.c 只有 static helper，由 scripts/patch-vendor-tree.sh 任务3
+#    显式提升并 EXPORT_SYMBOL。PCIE_QCOM select PCIE_DW_HOST，PCI/PCI_MSI 同时带出
+#    platform_msi_domain_*（GENERIC_MSI_IRQ_DOMAIN 由 PCI_MSI select）。
 CONFIG_PCI=y
 CONFIG_PCI_MSI=y
 CONFIG_PCIE_QCOM=y
@@ -409,3 +410,16 @@ CONFIG_MHI_BUS=y
 CONFIG_QRTR=y
 CONFIG_QRTR_SMD=y
 CONFIG_RPMSG_QCOM_GLINK_NATIVE=y
+
+# 6) cnss2 崩溃转储与 CoreSight 符号闭包（nm -u ipq_cnss2.ko 实证）：
+#    create_ramdump_device / create_ramdump_device_file / destroy_ramdump_device /
+#    do_ramdump / do_elf_ramdump 由 drivers/soc/qcom/ramdump.o 提供，开关是
+#    CONFIG_IPQ_SUBSYSTEM_RAMDUMP（bool, depends ARCH_QCOM）；
+#    coresight_abort 由 drivers/hwtracing/coresight/coresight.o 提供，开关
+#    CONFIG_CORESIGHT（select ARM_AMBA / PERF_EVENTS）。能跑的同型固件配置
+#    (friend_config) 两者均为 y；不开则 insmod ipq_cnss2 在这几个符号上同样 -2。
+#    这里只开满足模块解析所需的最小集（CORESIGHT 框架 + CTI），不开 ETM/STM/TPDA
+#    等一堆 IPQ6018 用不到的追踪源，避免无谓增大内核。
+CONFIG_IPQ_SUBSYSTEM_RAMDUMP=y
+CONFIG_CORESIGHT=y
+CONFIG_CORESIGHT_CTI=y

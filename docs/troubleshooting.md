@@ -1001,3 +1001,40 @@ wifi_3_0.ko   -> qca_ol,qdf,qca-nss-drv,umac,cfg80211
 
 **改动范围**：只动 `overlay/target/linux/ipq60xx/ipq60xx_32/config-default`（改 5 行、删 9 行），
 未改驱动、内核源码与工作流。真机仍需按 stage 2 重编后上机验证。
+
+
+### 21.9 `qca_ol` 几十个 `cnss_* Unknown symbol` 的真正断点在 `ipq_cnss2.ko` 缺 PCIe 符号（2026-12-15 真机定位）
+
+首刷阶段二固件后，日志里 `qca_ol: Unknown symbol cnss_*`（约 50 条）容易被当成 qca_ol 自身缺符号，
+其实它们全由前置模块 `ipq_cnss2.ko` 导出——cnss2 没加载成功，这组符号就全都不存在，qca_ol 的报错是
+连带结果。用 `nm -u ipq_cnss2.ko`（240 个未定义符号）逐项定位，断点有四类，前三类是"内核没导出/没编"，
+不是模块本身问题：
+
+1. **`pcie_set_link_speed` / `pcie_set_link_width`（最硬的一堵墙）**
+   - 公开基线 `drivers/pci/controller/dwc/pcie-qcom.c` 里只有 `static qcom_pcie_set_link_speed()`，
+     全文件没有任何 `EXPORT_SYMBOL`，树里也搜不到全局的 width 函数；而树外 ko 要的是这两个**全局名**。
+   - `drivers/net/wireless/Kconfig` 里 `CNSS2` 的 help 文本写明：cnss2 本体是**树外内核模块**
+     （即 `ipq_cnss2.ko`），内核树不编译它，只负责提供它引用的符号——所以这两个符号必须由内核侧补。
+   - 修法落在 `scripts/patch-vendor-tree.sh` 任务 3：把现有 static helper 提升为全局
+     `pcie_set_link_speed` 并 `EXPORT_SYMBOL`，新增语义一致的 `pcie_set_link_width`（写 0x80 Link
+     Control 的 target link width 字段、保留只读状态位）后导出。幂等，带锚点签名与落盘前断言。
+   - AX5 集成无线走 AHB（`wifi@c000000`），这两个函数只在 PCIe 恢复/重扫路径被调用；补它们是为让
+     `insmod` 的符号解析通过，不是让无线改走 PCIe。
+2. **ramdump 6 符号**：`create_ramdump_device[_file]` / `destroy_ramdump_device` / `do_ramdump` /
+   `do_elf_ramdump` 由 `drivers/soc/qcom/ramdump.o` 提供，开关 `CONFIG_IPQ_SUBSYSTEM_RAMDUMP`
+   （bool，depends ARCH_QCOM）。对照能跑固件该项为 y，原配置缺失。
+3. **`coresight_abort`**：由 `drivers/hwtracing/coresight/coresight.o` 提供，开关 `CONFIG_CORESIGHT`
+   （select ARM_AMBA/PERF_EVENTS）。只补 `CORESIGHT` + `CORESIGHT_CTI` 的最小集，不开 ETM/STM/TPDA
+   等 IPQ6018 用不到的追踪源。
+4. 其余未定义符号均已由已开或平台默认配置覆盖：`mhi_*`→`CONFIG_MHI_BUS`（mhi.o），`qmi_*`→
+   `CONFIG_QCOM_QMI_HELPERS`，`rproc_*`→`CONFIG_REMOTEPROC` + `CONFIG_QCOM_Q6V5_COMMON`/`RPROC_COMMON`，
+   `platform_msi_domain_*` 由 PCI_MSI select 的 GENERIC_MSI_IRQ_DOMAIN 提供，`pinctrl_*` 由平台默认
+   `PINCTRL_IPQ6018` 提供。
+
+**核对方法（可复用到后续任何"模块加载报 Unknown symbol"）**：
+`nm -u <mod>.ko` 列未定义符号 → 拿符号名去内核树 `drivers/**/Makefile` 反查 `.o` → 再到对应
+`Kconfig` 反查 CONFIG → 在能跑固件的完整配置里确认取值 → 缺则补配置或（无 CONFIG 承载时）打补丁导出。
+
+**改动范围**：`scripts/patch-vendor-tree.sh`（新增任务 3）+ 子目标 `config-default`（新增
+`IPQ_SUBSYSTEM_RAMDUMP` / `CORESIGHT` / `CORESIGHT_CTI`，并修正第 4 条注释里"符号由 QSDK 驱动导出"
+的过时说法）。仍需按 stage 2 重编上机验证。

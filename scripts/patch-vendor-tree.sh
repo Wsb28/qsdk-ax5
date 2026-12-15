@@ -280,6 +280,103 @@ register_smem_parser() {
 	fi
 }
 
+# ============================================================
+# 任务 3：导出 pcie_set_link_speed / pcie_set_link_width
+# ============================================================
+# 背景：树外的高通 cnss2 平台模块 ipq_cnss2.ko 在加载时要解析
+#   pcie_set_link_speed / pcie_set_link_width 两个全局符号（nm -u 可见）。
+# 公开基线 pcie-qcom.c 里只有 static qcom_pcie_set_link_speed()，没有任何
+# EXPORT_SYMBOL，于是 insmod ipq_cnss2 报 unknown symbol，连带 qca_ol 的
+# 几十个 cnss_* 符号全部解析失败、radio 被 disable。
+# AX5 的集成无线走 AHB（wifi@c000000），这两个函数只在 PCIe 恢复/重扫路径
+# 被调用；这里把现有 static helper 提升为全局符号并补一个 width 实现，
+# 仅为满足模块符号解析，逻辑与寄存器布局不变。
+export_pcie_link_symbols() {
+	local F="$KERNEL_DIR/drivers/pci/controller/dwc/pcie-qcom.c"
+	local AFTER
+	[ -f "$F" ] || { log "提示：缺 $F，跳过 pcie 符号导出（基线不像 QSDK 5.4 树？）"; return 0; }
+
+	# --- 幂等：两个导出都在就跳过 ---
+	if [ "$(grep -c '^EXPORT_SYMBOL(pcie_set_link_speed);' "$F")" = "1" ] \
+	   && [ "$(grep -c '^EXPORT_SYMBOL(pcie_set_link_width);' "$F")" = "1" ]; then
+		log "pcie-qcom.c 已导出 pcie_set_link_speed/width，跳过"
+		return 0
+	fi
+
+	# 基线漂移保护：连 static helper 的签名都对不上就停止，不做猜测式改动
+	grep -q 'static void qcom_pcie_set_link_speed(void __iomem \*dbi_base, u32 speed,' "$F" \
+		|| die "pcie-qcom.c 里找不到预期的 qcom_pcie_set_link_speed 签名，基线可能已漂移，已放弃改动"
+
+	AFTER="$TMPDIR_P/pcie-qcom.c.after"
+	if [ "$DRY_RUN" = "1" ]; then
+		log "dry-run：将提升 qcom_pcie_set_link_speed 为全局并新增/导出 pcie_set_link_width（$F）"
+		return 0
+	fi
+
+	PCIE_FILE="$F" PCIE_AFTER="$AFTER" python3 - <<'PYPATCH'
+import os
+p=os.environ["PCIE_FILE"]; out=os.environ["PCIE_AFTER"]
+s=open(p,encoding="utf-8").read()
+
+old_sig=("static void qcom_pcie_set_link_speed(void __iomem *dbi_base, u32 speed,\n"
+         "\t\t\t\t     u32 max_supported_speed)\n{")
+new_sig=("/* Global symbol expected by out-of-tree ipq_cnss2.ko (was static).\n"
+         " * AX5 Wi-Fi is AHB-attached; this runs only on PCIe paths.\n"
+         " */\n"
+         "void pcie_set_link_speed(void __iomem *dbi_base, u32 speed,\n"
+         "\t\t\t u32 max_supported_speed)\n{")
+assert s.count(old_sig)==1, ("speed sig", s.count(old_sig))
+s=s.replace(old_sig,new_sig,1)
+
+tail=("\t\t\tdbi_base + PCIE20_LNK_CONTROL2_LINK_STATUS2);\n\t}\n}\n\n"
+      "static int qcom_pcie_get_resources_2_5_0")
+assert s.count(tail)==1, ("tail", s.count(tail))
+width=("\t\t\tdbi_base + PCIE20_LNK_CONTROL2_LINK_STATUS2);\n\t}\n}\n"
+       "EXPORT_SYMBOL(pcie_set_link_speed);\n\n"
+       "/* Global symbol expected by out-of-tree ipq_cnss2.ko: program the\n"
+       " * target link width field of Link Control register (0x80), keeping\n"
+       " * the read-only status bits and other fields intact.\n"
+       " */\n"
+       "#define PCIE20_LNKCTL_TARGET_LINK_WIDTH_SHIFT\t4\n"
+       "#define PCIE20_LNKCTL_TARGET_LINK_WIDTH_MASK\t(0x3f << PCIE20_LNKCTL_TARGET_LINK_WIDTH_SHIFT)\n"
+       "\n"
+       "void pcie_set_link_width(void __iomem *dbi_base, u32 num_lanes)\n"
+       "{\n"
+       "\tu32 val;\n\n"
+       "\tif (!num_lanes || num_lanes > 0x3f)\n"
+       "\t\treturn;\n\n"
+       "\tval = readl(dbi_base + PCIE20_LINK_CONTROL_LINK_STATUS_REG);\n"
+       "\tval &= ~PCIE20_LNKCTL_TARGET_LINK_WIDTH_MASK;\n"
+       "\tval |= (num_lanes << PCIE20_LNKCTL_TARGET_LINK_WIDTH_SHIFT);\n"
+       "\twritel(val, dbi_base + PCIE20_LINK_CONTROL_LINK_STATUS_REG);\n"
+       "}\n"
+       "EXPORT_SYMBOL(pcie_set_link_width);\n\n"
+       "static int qcom_pcie_get_resources_2_5_0")
+s=s.replace(tail,width,1)
+
+n=s.count("qcom_pcie_set_link_speed(")
+s=s.replace("qcom_pcie_set_link_speed(","pcie_set_link_speed(")
+assert n==4, ("callsites", n)   # 定义改名后应剩 4 处引用
+open(out,"w",encoding="utf-8").write(s)
+PYPATCH
+
+	# --- 落盘前自检 ---
+	[ "$(grep -c '^void pcie_set_link_speed(void __iomem' "$AFTER")" = "1" ] \
+		|| die "pcie-qcom.c 改动后 pcie_set_link_speed 定义数不为 1，已放弃"
+	[ "$(grep -c '^void pcie_set_link_width(void __iomem' "$AFTER")" = "1" ] \
+		|| die "pcie-qcom.c 改动后 pcie_set_link_width 定义数不为 1，已放弃"
+	[ "$(grep -c '^EXPORT_SYMBOL(pcie_set_link_speed);' "$AFTER")" = "1" ] \
+		|| die "pcie_set_link_speed 导出数不为 1，已放弃"
+	[ "$(grep -c '^EXPORT_SYMBOL(pcie_set_link_width);' "$AFTER")" = "1" ] \
+		|| die "pcie_set_link_width 导出数不为 1，已放弃"
+	[ "$(grep -c 'qcom_pcie_set_link_speed' "$AFTER")" = "0" ] \
+		|| die "仍残留 qcom_pcie_set_link_speed 旧名，已放弃"
+
+	cat "$AFTER" > "$F"
+	log "已导出 pcie_set_link_speed/width（pcie-qcom.c）供 ipq_cnss2.ko 解析"
+}
+
 register_ax5_dtb
 register_smem_parser
+export_pcie_link_symbols
 log "完成"
