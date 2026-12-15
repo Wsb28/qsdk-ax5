@@ -17,16 +17,19 @@
 // only bootargs-append in the xiaomi dtsi). The append covers UBI coherent_pool
 // additions; the main bootargs covers console=, rootwait, init=.
 //
-// NOTE(阶段二 / Wi-Fi，2026-12-15 订正)：本 DTS 本身**不**另写无线节点——它们由上面
-// #include 的基线树自带 ipq6018.dtsi 提供：q6v5_wcss(remoteproc@cd00000)、
-// wifi0: wifi@c000000（默认 status="ok"，无需板级覆写）、wcss: wcss-smp2p、rpm_glink，
-// 以及 reserved-memory 里的 q6_region / q6_etr_region；板级保持 include 关系即可。
-// wifi0 的属性形态由编译期 __CNSS2__ 宏决定：定义时给 cnss2 私有栈要的
-// mem-region + qcom,bdf-addr/qcom,caldb-addr/qcom,caldb-size；未定义时给 ath11k 用的
-// memory-region。该宏由内核符号 CONFIG_CNSS2=y 打开（见内核树 scripts/Makefile.lib），
-// 已在子目标 ipq60xx_32/config-default 落定。
+// NOTE(阶段二 / Wi-Fi)：无线硬件节点由上面 #include 的基线树自带 ipq6018.dtsi 提供：
+// q6v5_wcss(remoteproc@cd00000)、wifi0: wifi@c000000、wcss-smp2p、rpm_glink，以及
+// reserved-memory 里的 q6_region / q6_etr_region；板级保持 include 关系，不重写这些节点。
 //
-// 来源：本文件整理自 xmb505/ax5-32bit-wrt（Redmi-AX5 分支），仍未在真机上编译验证。
+// NOTE(2026-12-16 真机串口实证订正，推翻 2026-12-15 的判断)：不能依赖基线 dtsi 里
+// "#if defined(__CNSS2__)" 那段自动注入——该宏本应由 scripts/Makefile.lib 在 CONFIG_CNSS2=y
+// 时给 DTC 传 -D，但本 32 位外部内核树构建实测没作用到最终 DTB（实机缺 bdf-addr 导致
+// cnss2 ASSERT/panic，连无条件的 root qcom,board-id 一并缺失）。故 cnss2 需要的属性改由
+// 本文件**板级显式补全**：root qcom,board-id（chosen 块后）与文末 &wifi0 块（mem-region /
+// tgt-mem-mode / bdf-addr / caldb-addr / caldb-size），取值对齐能出无线的 Nwrt 同源 DTB。
+//
+// 来源：本文件整理自 xmb505/ax5-32bit-wrt（Redmi-AX5 分支）；2026-12-16 已真机验证到
+// cnss2/Q6/QMI 全部起来、仅缺上述设备树属性的阶段。
 
 /dts-v1/;
 
@@ -78,6 +81,12 @@
 		// earlycon（走 stdout-path）/ignore_loglevel 只影响日志可见度，不改变功能。
 		bootargs-append = " swiotlb=1 coherent_pool=2M earlycon ignore_loglevel";
 	};
+
+	/* 阶段二补遗（2026-12-16 真机串口日志定位）：cnss2 从根节点读 qcom,board-id
+	 * 区分板型，缺失时打印 "No board_id in device tree for QCA6018"（本次实机实测）。
+	 * 基线 ipq6018.dtsi 根节点本有无条件的 <0x8 0x0>，但本机构建出的 DTB 未带上，
+	 * 故板级显式落定，取值与能出无线的 Nwrt 同源固件 DTB 完全一致（8=QCA6018 板型）。 */
+	qcom,board-id = <0x8 0x0>;
 };
 
 &tlmm {
@@ -321,4 +330,39 @@
 
 &CPU3 {
 	/delete-property/ cpu-supply;
+};
+
+
+/*
+ * 阶段二无线设备树闭包（2026-12-16 真机串口日志定位）。
+ *
+ * 现象：符号闭包已全部打通——ipq_cnss2/qca-wifi 正常加载、Q6 WCSS 协处理器上电、
+ *   QMI WLFW 连通；随后 cnss2 连续报
+ *     "No bdf_addr in device_tree" -> "ASSERT at line 3991" -> kernel panic（两次启动复现），
+ *   且伴随 "mem mode : [0]"、"No board_id in device tree for QCA6018"。
+ *
+ * 根因：vendor 内核树 ipq6018.dtsi 里 wifi0 的 cnss2 属性
+ *   （mem-region / qcom,bdf-addr / qcom,caldb-addr / qcom,caldb-size）整段包在
+ *   预处理宏 #if defined(__CNSS2__) 内，256MB 档的 qcom,tgt-mem-mode=<2> 包在
+ *   __IPQ_MEM_PROFILE_256_MB__ 内；这两个宏要靠 scripts/Makefile.lib 在 CONFIG_CNSS2=y、
+ *   CONFIG_IPQ_MEM_PROFILE=256 时给 DTC 注入 -D。本 32 位外部内核树构建里该注入链路
+ *   实测没有作用到最终 DTB（连无条件的 board-id 一并缺失，可佐证宏视图与内核 .config 不一致）。
+ *
+ * 做法：不依赖脆弱的 Kconfig->DTC 宏注入，板级直接把 cnss2 需要的属性显式补全。
+ *   取值逐项对齐能出无线的 Nwrt 同源固件反编译 DTB（wifi@c000000）。&q6_region、
+ *   &q6v5_wcss 两个 label 由基线 ipq6018-memory.dtsi / ipq6018.dtsi 提供；默认内存布局
+ *   （无 256MB 宏时）同样定义 q6_region: wcnss@4ab00000（85MB，0x4ab00000-0x50000000），
+ *   bdf-addr 0x4abc0000、caldb-addr 0x4b500000 均落在该保留区内，地址合法。
+ *   内存总量无需在此改写：本机 U-Boot 已按实际 256MB DRAM fixup memory 节点
+ *   （实机 totalpages=57088≈223MiB），reserved-memory 默认布局也已正常工作。
+ * 注意：cnss2 读的是私有属性名 mem-region（不是标准的 memory-region）；dtsi 在无宏时
+ *   写的 memory-region 保留即可，两者并存不冲突。
+ */
+&wifi0 {
+	mem-region = <&q6_region>;
+	qcom,tgt-mem-mode = <2>;
+	qcom,bdf-addr = <0x4ABC0000 0x4ABC0000 0x4ABC0000 0x0 0x0 0x0>;
+	qcom,caldb-addr = <0x4B500000 0x4B500000 0x4B500000 0x0 0x0 0x0>;
+	qcom,caldb-size = <0x480000>;
+	status = "ok";
 };

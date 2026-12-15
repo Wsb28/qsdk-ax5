@@ -1038,3 +1038,51 @@ wifi_3_0.ko   -> qca_ol,qdf,qca-nss-drv,umac,cfg80211
 **改动范围**：`scripts/patch-vendor-tree.sh`（新增任务 3）+ 子目标 `config-default`（新增
 `IPQ_SUBSYSTEM_RAMDUMP` / `CORESIGHT` / `CORESIGHT_CTI`，并修正第 4 条注释里"符号由 QSDK 驱动导出"
 的过时说法）。仍需按 stage 2 重编上机验证。
+
+### 21.10 符号闭包全通后，cnss2 因设备树缺 `bdf_addr`/`board_id` 而 ASSERT panic（2026-12-16 真机定位）
+
+打好 21.9 的 PCIe/ramdump/coresight 闭包重编上机，**符号问题全部消失**：日志里不再有任何
+`Unknown symbol`，`ipq_cnss2`、`qca_ol`/`wifi_3_0` 正常加载，`remoteproc0` 成功给 Q6 WCSS 上电
+（`QDSP6SS Version 0x100a0000`、`Booting fw image IPQ6018/q6_fw.mdt`），`QMI WLFW service connected`。
+说明前置闭包这一仗已经赢了，新断点在更靠后的设备树属性：
+
+```
+cnss[2]: INFO: No board_id in device tree for QCA6018
+cnss[2]: INFO: device_id : 0xfffd mem mode : [0]
+cnss[2]: ERR: Error: No bdf_addr in device_tree
+cnss[2]: ERR: ASSERT at line 3991        -> kernel panic（两次启动稳定复现，看门狗重启后同样）
+PC is at _7+0x7f8/0x924 [ipq_cnss2]   Workqueue: cnss_driver_event
+```
+
+**根因：不能依赖 vendor dtsi 里 `#if defined(__CNSS2__)` 的自动注入。**
+
+- vendor 内核树 `arch/arm64/boot/dts/qcom/ipq6018.dtsi` 的 `wifi0: wifi@c000000` 节点里，cnss2 私有属性
+  （`mem-region` / `qcom,bdf-addr` / `qcom,caldb-addr` / `qcom,caldb-size`）整段包在
+  `#if defined(__CNSS2__)`；`qcom,tgt-mem-mode=<2>`（256MB 档）包在 `__IPQ_MEM_PROFILE_256_MB__`。
+- 这两个宏本应由内核树 `scripts/Makefile.lib` 在 `CONFIG_CNSS2=y`、`CONFIG_IPQ_MEM_PROFILE=256` 时给
+  DTC 预处理加 `-D`（`ifeq ($(CONFIG_CNSS2),y) dtc_cpp_flags += -D __CNSS2__`）。本 32 位外部内核树
+  构建里这条注入**实测没有作用到最终 DTB**：实机 `mem mode [0]`、缺 `bdf-addr`，且连 dtsi 根节点里
+  **无条件**写的 `qcom,board-id=<8 0>`（ipq6018.dtsi 第 20 行）都缺失。后者尤其能说明问题：board-id
+  不受任何宏控制，它也丢了，证明问题出在「DTC 预处理看到的配置视图 / 设备树合并」，而不是少敲一个 CONFIG。
+- 配套的保留内存在 `ipq6018-memory.dtsi`：256MB 宏定义时是 `q6_region: wcnss@4ab00000` 40MB
+  （0x4ab00000 起）；**无宏的默认分支也定义同名 label，只是 85MB**。所以即使 256MB 宏没生效，
+  `q6_region` label 依然存在、`bdf-addr 0x4abc0000` / `caldb-addr 0x4b500000` 都落在保留区内，地址合法。
+
+**修法（不依赖脆弱的 Kconfig→DTC 宏注入，板级显式补全）**，落在 `ipq6018-ax5.dts`：
+
+1. 根节点 chosen 块后补一行 `qcom,board-id = <0x8 0x0>;`（8 = QCA6018 板型）。
+2. 文末新增 `&wifi0 { ... }` 引用块，显式给：
+   `mem-region = <&q6_region>;`（注意是 cnss2 私有属性名 **mem-region**，不是标准的 memory-region）、
+   `qcom,tgt-mem-mode=<2>`、`qcom,bdf-addr=<0x4ABC0000 0x4ABC0000 0x4ABC0000 0 0 0>`、
+   `qcom,caldb-addr=<0x4B500000 0x4B500000 0x4B500000 0 0 0>`、`qcom,caldb-size=<0x480000>`、`status="ok"`。
+3. **不改 memory 总量布局**：本机 U-Boot 已按实际 256MB DRAM fixup（实机 `totalpages=57088`≈223MiB、
+   `Memory: 215992K/228352K`），默认 reserved-memory 也正常工作；bdf/caldb 用的是物理保留地址，不依赖
+   Linux 内存档宏。dtsi 在无宏时写的标准 `memory-region` 保留，与新增的 `mem-region` 并存不冲突。
+
+**取值依据**：把能出无线的 Nwrt 同源固件 UBI 的 kernel 卷抠出内嵌 DTB（part_3 偏移 0x5E388，
+FDT magic d00dfeed），用自写 DTB 解析器读出 `wifi@c000000` 的权威形态：root `qcom,board-id=<8 0>`、
+`qcom,msm-id=<402 0>`；`mem-region`→phandle 32=`wcnss@4ab00000`（reg 0x4ab00000+0x2800000）；
+`qcom,rproc`→`remoteproc@cd00000`；bdf/caldb 地址与上一致；`qcom,tgt-mem-mode=2`。板级补的属性与之逐字对齐。
+
+**旁注**：日志里 `cnss_register_subsys: Failed to get rproc handle 0` 出现在 remoteproc 上电**之前**，
+随后 remoteproc 正常 `powering up`/QMI connected，属注册时序噪声，不是本次 panic 原因，不必处理。
