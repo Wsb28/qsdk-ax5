@@ -40,7 +40,7 @@ SRC="$TREE/$REL_SUBDIR"
 mkdir -p "$OUT"
 
 # 需要收集的产物类型
-PATTERNS=("*.ubi" "*.bin" "*.itb" "*uImage*" "*.manifest")
+PATTERNS=("*.ubi" "*.bin" "*.itb" "*uImage*" "*.manifest" "*config")
 found=0
 for pat in "${PATTERNS[@]}"; do
 	# shellcheck disable=SC2086
