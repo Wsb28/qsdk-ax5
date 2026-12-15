@@ -958,3 +958,46 @@ wifi_3_0.ko   -> qca_ol,qdf,qca-nss-drv,umac,cfg80211
 启用前先移除通用差量里对 `HIGHMEM` / `QCOM_Q6V5_COMMON` / `QCOM_SYSMON` 的显式关闭，
 否则取值互相打架。
 
+
+### 21.8 内存档是三件套，且子目标覆盖了基线已经给对的值（2026-12-15 复盘）
+
+对照件：从一台**能出无线**的同型固件里用 ubi_reader 解出的**完整内核配置**（`/proc/config.gz`
+形态，3562 个符号；提取件内核为 5.4 系，与本地 5.4.213 同主版本，符号层面可比对）。把它与
+本地基线 `target/linux/ipq60xx/config-5.4`（记作"上游 target"）+ `target/linux/generic/config-5.4`
+逐项比对，定位到两类问题。
+
+**（1）子目标 `config-default` 把上游已经给对的值覆盖成了错的。**
+上游 target 里这些本就是 32 位正确值，我们却在子目标里写反，子目标层后合并、直接覆盖：
+
+| 符号 | 上游 target | 我们 config-default（改前） | 对照件 |
+| --- | --- | --- | --- |
+| `CONFIG_ARM_MODULE_PLTS` | y | not set | y |
+| `CONFIG_ARM_PATCH_IDIV` | y | not set | y |
+| `CONFIG_ARM_THUMB` | y | not set | y |
+| `CONFIG_SMP_ON_UP` | y | not set | y |
+| `CONFIG_VDSO` | y | not set | y |
+| `CONFIG_CPU_SW_DOMAIN_PAN` | not set | y | not set |
+| `CONFIG_CRASH_DUMP` | not set | y | not set |
+| `CONFIG_KEXEC` | not set | y | not set |
+| `CONFIG_PCIE_DW_PLAT` | not set | y | 无该项 |
+
+- `ARM_MODULE_PLTS` 被关最要命：32 位内核不开它，模块必须落在 ±16MB 窗内，qca-wifi 那几颗
+  `.ko`（`qca_ol` / `umac` / `wifi_3_0`）体量大，落不进去就加载失败 —— 即便符号齐全也起不来。
+- 这些都是"上游 target/generic 已有"的符号，按本仓纪律本就不该写进子目标。已**整行删除**，
+  回归基线值；`ZBOOT_ROM_BSS/TEXT` 的 `0x0` 也统一成 `0`。
+
+**（2）内存档要三件套，只有一个 int 不够。**
+`-12 (ENOMEM)` / `FW ini not found` 的直接根因是内存布局仍落在"大内存"分支，而 256MB 档位由
+三个符号共同界定，缺一不可：
+
+- `CONFIG_IPQ_MEM_PROFILE=256`（int，`scripts/Makefile.lib` 据此给 DTC 注入 256M 宏）
+- `CONFIG_ARCH_IPQ256M=y`（bool，与前者配套；基线两棵配置里都没有，属子目标必须自给的符号）
+- `CONFIG_SKB_FIXED_SIZE_2K=y`（256M 档配套的 SKB 尺寸约束）
+
+改前子目标里 `ARCH_IPQ256M` 与 `SKB_FIXED_SIZE_2K` 都被显式写成 `is not set`，所以即便
+`IPQ_MEM_PROFILE=256` 写了，设备树仍没有 `MP_256` 节点。三者已一并落定。
+`CONFIG_NF_CONNTRACK_DSCPREMARK_EXT`（QSDK 私有，NSS 侧 DSCP remark 扩展）也随对照件改为 y。
+`CONFIG_CORESIGHT_STREAM` 对照件为 m，与无线无关，维持 not set 不额外编一份调试模块。
+
+**改动范围**：只动 `overlay/target/linux/ipq60xx/ipq60xx_32/config-default`（改 5 行、删 9 行），
+未改驱动、内核源码与工作流。真机仍需按 stage 2 重编后上机验证。
