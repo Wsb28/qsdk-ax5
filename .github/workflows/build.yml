@@ -84,11 +84,12 @@ jobs:
           # 才发现，代价是一次几小时的编译加一轮刷机。这里在 push 阶段就卡死。
           f="overlay/package/network/services/nwrt-wifi/files/rootfs.tgz"
           # 与 scripts/apply-overlays.sh 里的 WIFI_TGZ_SHA256 是同一个值；改包后两处都要同步。
-          want="cec4854c11a6384bb73e9cc374830bb852b9b9ce19f74c280355b8e2539953c7"
+          want="9e904de2fc3a59bf8e5950deb100474c29c8faed9066131b25f1d74d33611c95"
           got="$(sha256sum "$f" | awk '{print $1}')"
           [ "$got" = "$want" ] || { echo "rootfs.tgz 校验失败：期望 $want，实际 $got"; exit 1; }
           for w in ./lib/modules/5.4.213/qca_ol.ko ./lib/modules/5.4.213/umac.ko \
                    ./lib/modules/5.4.213/wifi_3_0.ko ./lib/firmware/IPQ6018/q6_fw.mdt \
+                   ./lib/firmware/IPQ6018/caldata.bin \
                    ./usr/sbin/cfg80211tool ./lib/wifi/qcawifi.sh ; do
             tar -tzf "$f" | grep -qxF "$w" || { echo "rootfs.tgz 内缺少 $w"; exit 1; }
           done

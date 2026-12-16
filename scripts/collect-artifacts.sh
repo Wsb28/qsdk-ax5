@@ -51,7 +51,7 @@ for pat in "${PATTERNS[@]}"; do
 	done
 done
 
-[ -e ".config" ] && cp ".config" "$OUT/"
+[ -e "$SRC/.config" ] && cp ".config" "$OUT/"
 
 [ "$found" -gt 0 ] || die "在 $SRC 下没找到任何预期产物"
 

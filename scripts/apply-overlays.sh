@@ -123,11 +123,13 @@ if [ "$DRY_RUN" = "0" ]; then
 		# 预编译无线栈整包校验。这是 10 MB 的二进制 tar：被 Git 做换行转换、
 		# 传输截断，或被人换成另一个包，都不该继续往下编 —— 一路走到真机才看到
 		# "insmod: invalid module format" 的代价太高。这里按 sha256 卡死。
-		# 期望值是本仓当前承载包本身（底盘来自上游 xmb505/ax5-32bit-wrt/Redmi-AX5，
-		# 另在其内追加了 NSS 固件并 patch 了 read_caldata_to_fs.sh）。
+		# 期望值是本仓当前承载包本身（底盘来自上游 xmb505/ax5-32bit-wrt；并参照其“能出双频”的
+		# AX5-NwrtKernel v17.0 rootfs 做了四处对齐：预置有效 caldata.bin、采用其
+		# qcawificfg80211.sh（私有栈 phy 路径）、wireless 加 force_hostapd_attach、
+		# read_caldata_to_fs.sh 恢复上游分支写法。NSS 固件为本仓追加，见 docs 第 24 节）。
 		# 同一值在 .github/workflows/build.yml 也写了一份，改包后两处都要同步。
 		WIFI_TGZ="$TREE/package/network/services/nwrt-wifi/files/rootfs.tgz"
-		WIFI_TGZ_SHA256="cec4854c11a6384bb73e9cc374830bb852b9b9ce19f74c280355b8e2539953c7"
+		WIFI_TGZ_SHA256="9e904de2fc3a59bf8e5950deb100474c29c8faed9066131b25f1d74d33611c95"
 		_got_sha="$(sha256sum "$WIFI_TGZ" | awk '{print $1}')"
 		[ "$_got_sha" = "$WIFI_TGZ_SHA256" ] \
 			|| die "nwrt-wifi 的 rootfs.tgz 校验失败：期望 $WIFI_TGZ_SHA256，实际 $_got_sha"
@@ -136,7 +138,8 @@ if [ "$DRY_RUN" = "0" ]; then
 		_tar_list="$(tar -tzf "$WIFI_TGZ")" || die "rootfs.tgz 不是可用的 gzip tar"
 		for _want in ./lib/modules/5.4.213/qca_ol.ko ./lib/modules/5.4.213/qdf.ko \
 			./lib/modules/5.4.213/umac.ko ./lib/modules/5.4.213/wifi_3_0.ko \
-			./lib/firmware/IPQ6018/q6_fw.mdt ./usr/sbin/cfg80211tool ./lib/wifi/qcawifi.sh; do
+			./lib/firmware/IPQ6018/q6_fw.mdt ./lib/firmware/IPQ6018/caldata.bin \
+			./usr/sbin/cfg80211tool ./lib/wifi/qcawifi.sh; do
 			printf '%s\n' "$_tar_list" | grep -qxF "$_want" \
 				|| die "rootfs.tgz 内缺少 $_want（包被换过？）"
 		done

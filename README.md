@@ -173,7 +173,9 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
 - 基线 QSDK 与各参考库的许可各自从其声明。
 - `overlay/package/network/services/nwrt-wifi/files/rootfs.tgz` 是 **Qualcomm 专有的 qca-wifi 无线栈二进制**
   （内核模块 + 用户态 + 固件），底盘取自 `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支）的同名文件，
-  本仓在其上追加了 NSS 固件（`qca-nss0-retail.bin`/`qca-nss0.bin`）与一处校准脚本（`lib/read_caldata_to_fs.sh`）。它**只在编译期落进本地 rootfs**，供个人机器移植使用；
+  本仓在其上追加了 NSS 固件（`qca-nss0-retail.bin`/`qca-nss0.bin`），并参照上游 `AX5-NwrtKernel`
+  v17.0 rootfs 对齐了四处（预置 `lib/firmware/IPQ6018/caldata.bin`、采用其 `qcawificfg80211.sh`、
+  `wireless` 加 `force_hostapd_attach`、`read_caldata_to_fs.sh` 恢复上游分支写法）。它**只在编译期落进本地 rootfs**，供个人机器移植使用；
   请勿再分发该文件或含它的固件。
 - 本仓其余部分只做设备适配与构建编排，不分发基线的二进制或闭源组件。
 

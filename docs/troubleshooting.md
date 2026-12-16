@@ -908,10 +908,12 @@ wifi_3_0.ko   -> qca_ol,qdf,qca-nss-drv,umac,cfg80211
 
 ### 21.5 整包入库 + sha256 卡死
 
-`rootfs.tgz` 是 10 MB 的二进制 tar，底盘取自上游 `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支）；本仓在其上追加了 NSS 固件（`qca-nss0-retail.bin` / `qca-nss0.bin`）并 patch 了校准脚本 `lib/read_caldata_to_fs.sh`（见第 22 节）。它被 Git 做换行转换、传输截断，或被人换成
+`rootfs.tgz` 是 10 MB 的二进制 tar，底盘取自上游 `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支）；本仓在其上追加了 NSS 固件（`qca-nss0-retail.bin` / `qca-nss0.bin`），并参照上游 `AX5-NwrtKernel`
+分支的 v17.0 rootfs 对其内四处做了对齐（预置有效 `caldata.bin`、采用其 `qcawificfg80211.sh`、
+`wireless` 加 `force_hostapd_attach`、`read_caldata_to_fs.sh` 恢复上游分支写法，见第 24 节）。它被 Git 做换行转换、传输截断，或被人换成
 另一个包，都不该继续往下编——一路走到真机才看到 `invalid module format` 的代价太高。
 `scripts/apply-overlays.sh` 因此加了两道：先按 sha256 卡死
-（`cec4854c11a6384bb73e9cc374830bb852b9b9ce19f74c280355b8e2539953c7`），
+（`9e904de2fc3a59bf8e5950deb100474c29c8faed9066131b25f1d74d33611c95`），
 再断言包内 `.ko` / 固件 / 用户态工具在位。该 sha256 在 `scripts/apply-overlays.sh` 与 `.github/workflows/build.yml` 各写一份，**改包后两处都要同步**，漏一处 CI 会直接在这一关卡死。另加根 `.gitattributes` 把二进制扩展名标成 `binary`。
 
 ### 21.6 配错了会怎么表现（便于对照日志）
@@ -1371,3 +1373,82 @@ bdwlan.b08 / OVERLAP 全部消除）：cnss2 完成 Q6 上电、QMI WLFW connect
 > 主线对 IPQ 板的 caldata 抽取方式（MTD **字符设备** `/dev/mtd<N>` + 正确的
 > raw/OOB 处理，必要时 `caldata_valid`/补 MAC），而不是直接 `dd` mtdblock；
 > 该项属"跑通之后的增强"，不在当前最小改动范围内。
+
+> **本节结论已被第 24 节取代（2026-12-16）**：拿到上游 v17.0（`AX5-NwrtKernel` 分支，实机冷启动 +
+> 双频 WiFi 验证通过）的完整 rootfs 对照后确认，上游能出双频的做法恰恰是**预置一份有效
+> `caldata.bin` 并让脚本跳过 ART 现场抽取**，分支写法也保留着 `ap-cp* | ap | redmi,ax5*)`。
+> 本节"无 caldata、bdwlan.bin 兜底"只是中途回退态，现已改为预置 caldata。
+
+
+---
+
+## 24. 阶段二·第七轮：以 v17.0 为权威参照，预置 caldata.bin + 私有栈 phy 路径修复（2026-12-16）
+
+拿到上游 `xmb505/ax5-32bit-wrt` 的 `AX5-NwrtKernel` 分支完整根文件系统
+（`release/ax5-32bit-v17.0-rootfs.squashfs`，16076800 B；同目录 `CHECKSUM.txt`
+记录各版本的官方 SHA256 与说明），
+逐项与本仓承载包对照后做了四处对齐。整包 SHA256 实测
+`74cf5204e518fb9a17bdafef3b7f2591e6f01a90f2af97570c9a1b2cf220f2c0`，
+与上游 `CHECKSUM.txt` 记录一致（分 8 段并行拉取后拼接校验）。
+
+### 24.1 对照结论：闭源件本就同源，真正的差异只有四处
+
+- 8 颗闭源 `.ko`（qca_ol / umac / qdf / wifi_3_0 / mem_manager / ipq_cnss2 /
+  monitor / ath_pktlog）与 v17.0 **逐字节一致**（sha256 全等）；
+- IPQ6018 固件组（`bdwlan.b*` 共 22 份、`bdwlan.bin`、`q6_fw.*`、`m3_fw.*`、
+  `regdb.bin`、`qdss_trace_config.bin`、`firmware_rdp_feature.ini`）与 QCA9984
+  固件组也逐字节一致 → 本仓承载包确实就是 v17.0 那套，不存在"版本错配"。
+- 差异只有下表四处；另有若干无害差异（上游把 `libnl-3`/`libnl-genl-3`/`libroxml`
+  等做成符号链接、本仓是实体文件；上游固件热插拔脚本名是 `10-qca-nss-fw`、
+  本仓是 `11-wifi-fw`），均不影响功能，未动。
+
+| 项 | v17.0（能出双频） | 本仓改前 | 处置 |
+| --- | --- | --- | --- |
+| `lib/firmware/IPQ6018/caldata.bin` | **65536 B 有效校准**（sha256 `b33fc54f…`） | 无（现场抽取失败后不再生成） | **预置**（本轮核心） |
+| `lib/wifi/qcawificfg80211.sh` | `cat /sys/class/net/$phy/device/ieee80211/phy${phy##wifi}/name` | `cat /sys/class/net/$phy/phy80211/name` | 采用 v17 版 |
+| `lib/read_caldata_to_fs.sh` | 分支含 `ap-cp* \| ap \| redmi,ax5*)` | 第 23 轮删成 `ap-cp*)` | 恢复上游写法 |
+| `etc/config/wireless` | wifi0/wifi1 带 `force_hostapd_attach '1'` | 无该选项 | 采用 v17 版 |
+
+### 24.2 核心：caldata 是"预置"，不是"现场抽"
+
+- v17.0 的 `read_caldata_to_fs.sh` 在 `ap-cp01-c3*)` 分支开场即
+  `[ -f /lib/firmware/IPQ6018/caldata.bin ] && exit 1`。它包内**预置了 caldata.bin**，
+  preinit 阶段一进函数就退出，**根本不做 ART 现场抽取**。
+- 这解释了第 23 节为何"现场抽"必失败：本机 `0:ART` 走 `mtdblock` 块设备读会触发
+  ECC I/O error（`dev mtdblock8, sector 120`），抽出的缓冲有效部分全 0x00，
+  Q6 解析空校准即 `phyrf_bdf.c:618` ASSERT。
+- 于是照上游做法：把 v17.0 的 caldata.bin 原样放进包内（sha256 与上游一致）。
+- 代价与边界：这份校准携带的是 v17.0 作者机器的 radio MAC（原始 ART 前 64 KB 段，
+  偏移 0x0E 起可见 `28 d1 27 e4 13 d6` / `…d7`）。本机原厂 ART 已随刷机丢失、
+  块设备读取又不可靠，故先以"能起来"为先；恢复本机 MAC 属后续增强。
+
+### 24.3 第二处：私有栈下 `iw phy` 取 phy 名的路径不同
+
+- 改前是标准 mac80211 路径 `$(cat /sys/class/net/$phy/phy80211/name)`；
+  v17.0 用 qca-wifi 私有栈路径
+  `$(cat /sys/class/net/$phy/device/ieee80211/phy${phy##wifi}/name)`，共 3 处逻辑点、
+  5 行（4600/4601、4605/4606、6140）。
+- 走私有 qca-wifi（非 ath11k）时 `/sys/class/net/wifiN/phy80211/` 不存在，取到空值
+  会让 `iw phy "" interface add …` 失败、接口建不出来；私有栈把 phy 暴露在
+  `/sys/class/net/wifiN/device/ieee80211/phyN/`。这正是"radio 起来了、却始终没有
+  ath/wlan 接口"的最后一环。
+
+### 24.4 落点与验证
+
+- 承载包重打包（仍是"以原包为源逐成员复制"）：仅 3 处替换
+  （`qcawificfg80211.sh` / `read_caldata_to_fs.sh` / `etc/config/wireless`）
+  + 1 处新增（`lib/firmware/IPQ6018/caldata.bin`），其余 337 个成员
+  （含 8 颗 `.ko`、NSS 双固件、全部符号链接与 mode/uid/gid/mtime）字节级保留。
+- 本地验证：新旧包成员集合 diff = 「仅多 caldata.bin」；逐成员哈希比对除 4 项外全等；
+  新包 caldata.bin sha256 `b33fc54f…` 与上游一致；三处 phy 路径就位；
+  `read_caldata_to_fs.sh` 分支为 `ap-cp* | ap | redmi,ax5*)` 且首检 caldata 存在；
+  `wireless` 两段 wifi-device 均带 `force_hostapd_attach`；`sh -n` 通过。
+  两处门禁常量同步为 `9e904de2…`，必需件断言新增 caldata.bin。
+- 真机待验：preinit 阶段脚本因 caldata 已存在直接退出（不再有 `mtdblock8 I/O error`、
+  不再有 0x00 校准），cnss2 下载 65536 B 有效校准，Q6 不再 `phyrf_bdf.c:618` ASSERT；
+  qca-wifi 完成 attach 后 `iw phy` 能取到 phy 名 → 出现 ath0/ath1（wlan0/wlan1），
+  可在 LuCI 扫描并看到 SSID。
+
+> 后续增强（不属本轮）：① 用 MTD **字符设备** `/dev/mtd<N>`（正确的 raw/OOB 处理）
+> 读取本机 `0:ART`，取得本机自身校准与 MAC 以替换预置件；② 若要把 NSS 固件选择改成
+> 上游的 `10-qca-nss-fw` 符号链接机制也可，但当前实体文件方式已验证可用，无需动。
