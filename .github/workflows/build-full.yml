@@ -16,12 +16,12 @@ on:
   workflow_dispatch:
     inputs:
       variant:
-        description: "基线：primary=everything411/qsdk(ipq60xx) / ax5=xmb505/ax5-32bit-wrt(Redmi-AX5)"
+        description: "基线：ax5=xmb505/ax5-32bit-wrt(Redmi-AX5，默认) / primary=everything411/qsdk(ipq60xx，历史备选)"
         type: choice
         options:
-          - primary
           - ax5
-        default: primary
+          - primary
+        default: ax5
       stage:
         description: "阶段（1..4，对应 configs/diffconfig-stageN；留空=defconfig 默认）"
         type: string

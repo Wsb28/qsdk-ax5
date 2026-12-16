@@ -34,7 +34,7 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `variant` | `primary` | `primary`=everything411/qsdk 的 `ipq60xx`；`ax5`=xmb505 的 `Redmi-AX5` |
+| `variant` | `ax5` | `ax5`=xmb505 的 `Redmi-AX5`（**默认**）；`primary`=everything411/qsdk 的 `ipq60xx`（历史备选） |
 | `stage` | `1` | 选 `configs/diffconfig-stageN`；留空走 `make defconfig` 默认 |
 | `config_file` | 空 | 显式指定 `configs/` 下文件名，优先于 `stage` |
 | `jobs` | 空 | 并行任务数，留空=按核数（runner 为 4） |
@@ -42,12 +42,12 @@ QSDK 完整编译（含工具链与内核）通常要 **几十 GB**、数小时�
 | `use_cache` | 开 | 缓存 `dl/` 下载包，**二次构建提速最明显** |
 | `skip_download` | 关 | 跳过 `make download` |
 
-命令行等价：`gh workflow run build-full.yml -f variant=primary -f stage=1`
+命令行等价：`gh workflow run build-full.yml -f variant=ax5 -f stage=1`
 
 阶段 2（无线：QSDK 专有栈，预编译 `nwrt-wifi` 整包）等价于：
 
 ```sh
-gh workflow run build-full.yml -f variant=primary -f stage=2
+gh workflow run build-full.yml -f variant=ax5 -f stage=2
 ```
 
 `build.sh --stage 2` 会自动选用 `configs/diffconfig-stage2`（该文件是阶段一的超集，已含阶段一

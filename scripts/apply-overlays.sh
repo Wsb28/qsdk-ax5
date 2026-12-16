@@ -126,10 +126,10 @@ if [ "$DRY_RUN" = "0" ]; then
 		# 期望值是本仓当前承载包本身（底盘来自上游 xmb505/ax5-32bit-wrt；并参照其“能出双频”的
 		# AX5-NwrtKernel v17.0 rootfs 做了四处对齐：预置有效 caldata.bin、采用其
 		# qcawificfg80211.sh（私有栈 phy 路径）、wireless 加 force_hostapd_attach、
-		# read_caldata_to_fs.sh 恢复上游分支写法。NSS 固件为本仓追加，见 docs 第 24 节）。
+		# read_caldata_to_fs.sh 恢复上游分支写法。承载包已移除本仓曾追加的 NSS 三件套，改由树内自编提供，见 docs 第 27 节）。
 		# 同一值在 .github/workflows/build.yml 也写了一份，改包后两处都要同步。
 		WIFI_TGZ="$TREE/package/network/services/nwrt-wifi/files/rootfs.tgz"
-		WIFI_TGZ_SHA256="8fc3b9f61b8d8fd56c9783c019784c5cd91ee549ca3a16c66a04faec6150b155"
+		WIFI_TGZ_SHA256="d14c083dcc96daa2486d0169bf758775e0c6bb3aea141527fbd942ac855f8425"
 		_got_sha="$(sha256sum "$WIFI_TGZ" | awk '{print $1}')"
 		[ "$_got_sha" = "$WIFI_TGZ_SHA256" ] \
 			|| die "nwrt-wifi 的 rootfs.tgz 校验失败：期望 $WIFI_TGZ_SHA256，实际 $_got_sha"
@@ -138,8 +138,6 @@ if [ "$DRY_RUN" = "0" ]; then
 		_tar_list="$(tar -tzf "$WIFI_TGZ")" || die "rootfs.tgz 不是可用的 gzip tar"
 		for _want in ./lib/modules/5.4.213/qca_ol.ko ./lib/modules/5.4.213/qdf.ko \
 			./lib/modules/5.4.213/umac.ko ./lib/modules/5.4.213/wifi_3_0.ko \
-			./lib/modules/5.4.213/qca-ssdk.ko ./lib/modules/5.4.213/qca-nss-dp.ko \
-			./lib/modules/5.4.213/qca-nss-drv.ko \
 			./lib/firmware/IPQ6018/q6_fw.mdt ./lib/firmware/IPQ6018/caldata.bin \
 			./lib/firmware/qca-nss0.bin ./lib/firmware/qca-nss0-retail.bin \
 			./usr/sbin/cfg80211tool ./lib/wifi/qcawifi.sh; do

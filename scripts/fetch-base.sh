@@ -2,15 +2,28 @@
 # fetch-base.sh —— 拉取并固定 QSDK 基线源码树
 #
 # 用法：
-#   ./scripts/fetch-base.sh --variant primary --dest ../qsdk
 #   ./scripts/fetch-base.sh --variant ax5     --dest ../qsdk-ax5-src
-#   ./scripts/fetch-base.sh --variant primary --dest ../qsdk --reference /mnt/cache/qsdk.git
+#   ./scripts/fetch-base.sh --variant ax5     --dest ../qsdk-ax5-src --reference /mnt/cache/qsdk.git
+#   ./scripts/fetch-base.sh --variant primary --dest ../qsdk   # 历史备选，仅排障对照时用
 #
 # 说明：QSDK 树的 feeds.conf 使用 src-link，指向树内 ../qca/feeds/*，
 #       因此必须整棵克隆，不能只取 target/ 子目录。
 set -euo pipefail
 
 # --- 固定基线（commit 短号即可，git 会解析） ---
+#
+# 默认基线 = ax5：xmb505/ax5-32bit-wrt 的 Redmi-AX5 分支。**当前默认且唯一受支持**
+# 的构建基线。它就是产出红米 AX5 可运行固件（Nwrt / QSDK 12.2，ipq60xx_32）的那棵
+# QSDK 树，树内自带：AX5 设备树（target/linux/ipq60xx/files/，随 target files 铺入内核树）、
+# AX5 镜像配方（config@cp03-c1 + -squashfs-factory.ubi）、NSS 内编源码
+# （qca/feeds/nss-host/qca-nss-{drv,dp} 与 ssdk 的 nohnat 变体），以及 nwrt-wifi
+# 预编译无线栈包。要点：树内**自编**的 NSS 与 nwrt-wifi 预编译 qca-wifi **同源**
+# （同一 QSDK 12.2 分支 / 同一内核 5.4.213），这是"能出无线"的前提
+# （判据与复现见 docs/troubleshooting.md 第 27 节）。
+#
+# primary = everything411/qsdk 的 ipq60xx 分支，**已降为历史备选**：它的内编 NSS
+# 与 xmb505 的 nwrt-wifi 预编译件跨树混用，真机会在 osif_nss_wifi_soc_setup 处
+# "nss register id -1" -> b15_dma_inv_range Oops。仅排障对照时使用，不再是默认。
 PRIMARY_REPO="https://github.com/everything411/qsdk"
 PRIMARY_BRANCH="ipq60xx"
 PRIMARY_COMMIT="5de7531914ee"
@@ -19,7 +32,7 @@ AX5_REPO="https://github.com/xmb505/ax5-32bit-wrt"
 AX5_BRANCH="Redmi-AX5"
 AX5_COMMIT="fa6134e5c4a3"
 
-VARIANT="primary"
+VARIANT="ax5"
 DEST=""
 REFERENCE=""
 COMMIT_OVERRIDE=""
@@ -31,7 +44,7 @@ die()  { printf '[fetch-base][ERROR] %s\n' "$*" >&2; exit 1; }
 usage() {
 	cat >&2 <<'EOF'
 用法: fetch-base.sh --dest <目录> [选项]
-  --variant primary|ax5   选择基线（默认 primary）
+  --variant primary|ax5   选择基线（默认 ax5）
   --dest DIR              目标目录（必填）
   --commit SHA            覆盖默认 commit
   --repo URL              覆盖默认仓库

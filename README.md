@@ -34,14 +34,21 @@
 
 ## 二、基线
 
+**默认基线（2026-12-16 起）**：
+
 | 用途 | 仓库 | 分支 | 固定 commit |
 | --- | --- | --- | --- |
-| 首选基线 | `everything411/qsdk` | `ipq60xx` | `5de7531914ee` |
-| AX5 参考树 | `xmb505/ax5-32bit-wrt` | `Redmi-AX5` | `fa6134e5c4a3` |
+| **默认基线** | `xmb505/ax5-32bit-wrt` | `Redmi-AX5` | `fa6134e5c4a3` |
+| 历史备选 | `everything411/qsdk` | `ipq60xx` | `5de7531914ee` |
 
-- 首选基线是 QSDK 12 个人镜像，含 `ipq60xx` 目标（内核 5.4、OpenWrt 19.07 根文件系统），与现用固件同源，属最小增量改造。
-- 但该基线**不含红米 AX5 机型**，设备树与镜像配方需自行补（本仓 `overlay/` 已给出草稿）。
-- `xmb505/ax5-32bit-wrt` 的 `Redmi-AX5` 分支已有 AX5 的 DTS 与镜像配方，作为本仓 overlay 草稿的蓝本；该分支无线尚未打通，其卡点即为阶段二要解决的问题。
+- 默认基线就是产出红米 AX5 可运行固件（Nwrt / QSDK 12.2，`ipq60xx_32`）的那棵 QSDK 树。树内自带：
+  AX5 设备树（`target/linux/ipq60xx/files/`）、AX5 镜像配方（`config@cp03-c1` + `-squashfs-factory.ubi`）、
+  NSS 内编源码（`qca/feeds/nss-host/qca-nss-{drv,dp}` 与 ssdk 的 `nohnat` 变体），以及 `nwrt-wifi` 预编译无线栈包。
+- **要点**：树内**自编**的 NSS 内核模块与 `nwrt-wifi` 预编译 qca-wifi **同源**（同一 QSDK 12.2 分支 / 同一内核
+  5.4.213），wifili 数据面注册配套 —— 这是「能出无线」的前提。
+- 上一版把 `everything411/qsdk` 当首选，其内编 NSS 与 `nwrt-wifi` 预编译件**跨树混用**，真机恒定在
+  `osif_nss_wifi_soc_setup` 处 `nss register id -1` -> `b15_dma_inv_range` Oops。故降为历史备选，仅在排障对照时用；
+  根因与判据见 `docs/troubleshooting.md` 第二十七节。
 
 关键路径（QSDK 树内）：
 
@@ -71,7 +78,7 @@
 
 1. **阶段 0 基线与环境**：拉基线、装依赖、先跑通一次参考机型的完整编译。
 2. **阶段 1 设备适配 + 过渡件**：补 DTS 与镜像配方，先出一个**关无线**、能启动能上网的精简件（保底与排障基线）。**✅ 已完成（2026-12-15）**，真机证据见 `docs/troubleshooting.md` 第二十节。
-3. **阶段 2 无线打通**：接入 **QSDK 专有无线栈**（预编译 `nwrt-wifi` 整包 + 内核树版 `kmod-cfg80211-linux`；NSS 内核三件套 `qca-ssdk` / `qca-nss-dp` / `qca-nss-drv` 由承载包自带，阶段二**显式关掉**基线内编的同名三颗），目标是出现 `wlan0` / `wlan1` 且能扫描。**不走 ath11k**，理由见本节末。
+3. **阶段 2 无线打通**：接入 **QSDK 专有无线栈**（预编译 `nwrt-wifi` 整包 + 内核树版 `kmod-cfg80211-linux`；NSS 内核三件套 `qca-ssdk` / `qca-nss-dp` / `qca-nss-drv` 改由**默认基线树内自编**提供，与预编译 qca-wifi 同源），目标是出现 `wlan0` / `wlan1` 且能扫描。**不走 ath11k**，理由见本节末。
 4. **阶段 3 性能与稳定性**：NSS 硬件加速、CPU 调频、24 小时稳定性。
 5. **阶段 4 内核 6.x**：换基到 `qualcommax/ipq60xx`，复用 DTS 与校准文件。
 
@@ -83,7 +90,7 @@
   改走 ath11k 等于同时换驱动、换固件放置方式、换板数据，与阶段一成果不兼容。
 - 本基线的 qca-wifi **驱动本体没有源码**：`qca/src/qca-wifi/` 下只有一个 `telemetry_agent/`，
   `feeds.conf` 里 `src-link wlan ../qca/feeds/wlan` 指向的目录在树里也不存在。驱动编不出来，
-  所以走**预编译二进制包**——把上游 `xmb505/ax5-32bit-wrt` 的 `nwrt-wifi` 整包作为底盘引用进来（本仓另在其内追加了 NSS 固件与一处校准脚本补丁）
+  所以走**预编译二进制包**——把上游 `xmb505/ax5-32bit-wrt` 的 `nwrt-wifi` 整包作为底盘引用进来（本仓另在其内移除曾自带的 NSS 三件套、并预置了有效 caldata）
   （8 颗 .ko + hostapd / wpa_supplicant + IPQ6018 固件），性质等同于厂商固件直接带射频固件
   二进制（先例：斐讯 K3 直接用 `brcmfmac4366c-pcie.bin`）。
 - 可加载性已逐项核过，不是"大概能行"：包内 .ko 的 vermagic 实测为
@@ -102,7 +109,7 @@ qsdk-ax5/
 ├── configs/                  可复现构建配置（defconfig / diffconfig）
 ├── docs/                     验收清单、排障记录
 ├── files/                    板级校准、无线固件、init 脚本（二进制不入库，见其中 README）
-├── overlay/                  对基线的覆盖文件（DTS、镜像配方；阶段二另在此新增 nwrt-wifi 预编译无线栈包）
+├── overlay/                  对基线的覆盖文件（DTS、镜像配方；阶段二另在此覆盖 nwrt-wifi 预编译无线栈包）
 ├── patches/                  对基线的补丁（按主题编号）
 └── scripts/                  拉基线、铺 overlay（含设备树与 SMEM 分区解析器登记、内核 NEW 符号自动落定）、构建、收产物
 ```
@@ -118,8 +125,8 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
   sharutils curl libxml-parser-perl python3-yaml ocaml-nox ocaml \
   ocaml-findlib libssl-dev libfdt-dev device-tree-compiler u-boot-tools rsync
 
-# 2. 拉取并固定基线（首选）
-./scripts/fetch-base.sh --variant primary --dest ../qsdk
+# 2. 拉取并固定基线（默认 ax5 = xmb505/ax5-32bit-wrt @ Redmi-AX5）
+./scripts/fetch-base.sh --variant ax5 --dest ../qsdk
 
 # 3. 铺入本仓 overlay（DTS / 镜像配方 / SMEM 分区解析器）
 #    收尾会自动做三件事：把 ipq6018-ax5.dtb 登记进内核树的 dts/Makefile；
@@ -134,9 +141,9 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
 ./scripts/build.sh --tree ../qsdk --stage 1
 
 # 4b. 阶段 2：接入 QSDK 专有无线栈（预编译）
-#     与阶段 1 同一套目标 / rootfs / LuCI，另加 nwrt-wifi + kmod-cfg80211-linux。
-#     注意：stage2 会显式关掉基线的 kmod-qca-nss-{dp,ssdk-nohnat,drv} —— 承载包自带
-#     同名的 v17.0 预编译三件套，两边都选会在 opkg 文件冲突处直接失败（见 docs 第 26 节）。
+#     与阶段 1 同一套目标 / rootfs / LuCI，另加 nwrt-wifi + kmod-cfg80211-linux，
+#     并选上基线内编的 kmod-qca-nss-{dp,ssdk-nohnat,drv}（与预编译 qca-wifi 同源）。
+#     承载包已不再自带这三颗 .ko，build.sh 阶段二硬校验要求三颗必须选上（见 docs 第 27 节）。
 ./scripts/build.sh --tree ../qsdk --stage 2
 
 # 5. 收集产物
@@ -175,7 +182,7 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
 - 基线 QSDK 与各参考库的许可各自从其声明。
 - `overlay/package/network/services/nwrt-wifi/files/rootfs.tgz` 是 **Qualcomm 专有的 qca-wifi 无线栈二进制**
   （内核模块 + 用户态 + 固件），底盘取自 `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支）的同名文件，
-  本仓在其上追加了 NSS 固件（`qca-nss0-retail.bin`/`qca-nss0.bin`），并参照上游 `AX5-NwrtKernel`
+  本仓在其上**移除了曾自带的 NSS 三件套**（`qca-ssdk/dp/drv` 三颗 `.ko` 与两个 init 实体，改由默认基线树内自编提供，避免与内编同名同路径撞 opkg），并参照上游 `AX5-NwrtKernel`
   v17.0 rootfs 对齐了四处（预置 `lib/firmware/IPQ6018/caldata.bin`、采用其 `qcawificfg80211.sh`、
   `wireless` 加 `force_hostapd_attach`、`read_caldata_to_fs.sh` 恢复上游分支写法）。它**只在编译期落进本地 rootfs**，供个人机器移植使用；
   请勿再分发该文件或含它的固件。

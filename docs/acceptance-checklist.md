@@ -4,7 +4,7 @@
 
 ## 阶段 0：基线与环境
 
-- [ ] `fetch-base.sh --variant primary` 拉取成功，`git rev-parse HEAD` 与固定 commit 一致
+- [ ] `fetch-base.sh --variant ax5`（默认）拉取成功，`git rev-parse HEAD` 与固定 commit 一致
 - [ ] `apply-overlays.sh` 铺入后关键文件到位：32 位 `ipq60xx_32/config-default`、`image/Makefile`、`ubinize-ipq60xx_32.cfg`，以及内核树内的 DTS ×3（`arch/arm/boot/dts/ipq6018-ax5.dts`、`arch/arm64/boot/dts/qcom/ipq6018-ax5.dts`、同目录 `ipq6000-xiaomi.dtsi`）
 - [ ] 内核树 `arch/arm/boot/dts/Makefile` 的 `dtb-$(CONFIG_ARCH_QCOM)` 列表里已登记 `ipq6018-ax5.dtb`（由 `patch-vendor-tree.sh` 完成）
 - [ ] `scripts/verify-kernel-config.sh --tree <源码树>` 通过：内核 `.config` 含 `CONFIG_ARCH_MULTIPLATFORM=y`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON`
@@ -29,6 +29,8 @@
 - [ ] `nwrt-wifi` 整包校验通过（`apply-overlays.sh` 的 sha256 + 内容抽样断言不报错）
 - [ ] 无线模块能加载：`dmesg | grep -iE 'qca_ol|umac|wifi_3_0'` 里没有 `invalid module format`、没有 `Unknown symbol`
       （这几颗的 vermagic 与依赖已在编译前核过，见 `troubleshooting.md` 第二十一节；这里验的是运行期）
+- [ ] NSS 三件套由**树内自编**提供：`.config` 里 `kmod-qca-nss-drv`/`kmod-qca-nss-dp`/`kmod-qca-ssdk-nohnat` 均 `=y`（承载包已不再自带这三颗 `.ko`）
+- [ ] `osif_nss_wifi_soc_setup` 不再报 `nss register id -1`（换基线到同源树后应消失，见 `troubleshooting.md` 第 27 节）
 - [ ] `/lib/firmware/IPQ6018/` 下 `q6_fw.mdt` / `m3_fw.mdt` / `bdwlan.bin` 在位（包内自带，不依赖 UBI 上的 wifi_fw 卷）
 - [ ] `wlan0`（2.4G）与 `wlan1`（5G）都出现（`iw dev`）
 - [ ] 能扫描到周边 AP（`iw dev wlan0 scan | grep SSID`）

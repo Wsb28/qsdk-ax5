@@ -55,11 +55,11 @@ scripts/extract-nwrt-assets.sh backup/Nwrt-ipq6018-redmi_ax5-ap.bin out/nwrt-ass
 - 无线固件与校准文件来自上游 ath11k 固件仓库或本机原厂分区，各自从其许可。
 - **例外**：`overlay/package/network/services/nwrt-wifi/files/rootfs.tgz` 是 Qualcomm
   **专有的 qca-wifi 无线栈二进制**（内核模块 + 用户态 + IPQ6018 固件）。它底盘取自
-  `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支）的同名文件，本仓在其上追加了 NSS 固件（`qca-nss0-retail.bin`/`qca-nss0.bin`），并参照上游
+  `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支）的同名文件，本仓在其上追加了 NSS 固件（`qca-nss0-retail.bin`/`qca-nss0.bin`）、并在换基线到同源树时移除了曾自带的 NSS 三件套（`qca-ssdk/dp/drv` 三颗 `.ko` 与两个 init 脚本及对应的 rc.d 启动软链，改由内编提供），并参照上游
   `AX5-NwrtKernel` v17.0 rootfs 对齐了四处（预置有效 `caldata.bin`、采用其 `qcawificfg80211.sh`、
   `wireless` 加 `force_hostapd_attach`、恢复 `read_caldata_to_fs.sh` 上游分支写法；详见
   docs/troubleshooting.md 第 24 节），当前 sha256
-  `8fc3b9f61b8d8fd56c9783c019784c5cd91ee549ca3a16c66a04faec6150b155`。放进本仓只因
+  `d14c083dcc96daa2486d0169bf758775e0c6bb3aea141527fbd942ac855f8425`。放进本仓只因
   **编译期必需**（本基线没有 qca-wifi 驱动本体源码，见 `../overlay/README.md`）；
   仅用于个人机器的本地移植，**请勿再分发该文件或含它的固件**。
 - 已知可用的 Nwrt 固件仅作**对标与提取来源**，不作为本仓产物再分发。

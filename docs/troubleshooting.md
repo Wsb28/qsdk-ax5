@@ -913,8 +913,8 @@ wifi_3_0.ko   -> qca_ol,qdf,qca-nss-drv,umac,cfg80211
 `wireless` 加 `force_hostapd_attach`、`read_caldata_to_fs.sh` 恢复上游分支写法，见第 24 节）。它被 Git 做换行转换、传输截断，或被人换成
 另一个包，都不该继续往下编——一路走到真机才看到 `invalid module format` 的代价太高。
 `scripts/apply-overlays.sh` 因此加了两道：先按 sha256 卡死
-（`8fc3b9f61b8d8fd56c9783c019784c5cd91ee549ca3a16c66a04faec6150b155`），
-再断言包内 `.ko` / 固件 / 用户态工具在位。该 sha256 在 `scripts/apply-overlays.sh` 与 `.github/workflows/build.yml` 各写一份，**改包后两处都要同步**，漏一处 CI 会直接在这一关卡死。另加根 `.gitattributes` 把二进制扩展名标成 `binary`。
+（`d14c083dcc96daa2486d0169bf758775e0c6bb3aea141527fbd942ac855f8425`），
+再断言包内 `.ko` / 固件 / 用户态工具在位。该 sha256 在 `scripts/apply-overlays.sh` 与 `.github/workflows/build.yml` 各写一份，**改包后两处都要同步**，漏一处 CI 会直接在这一关卡死。（第 26 / 27 节两次改包后，常量已随之更新为当前值。）另加根 `.gitattributes` 把二进制扩展名标成 `binary`。
 
 ### 21.6 配错了会怎么表现（便于对照日志）
 
@@ -1608,3 +1608,67 @@ make[2]: *** [package/Makefile:68: package/install] Error 255
 - 若三颗预编译件与自建内核仍有隔阂（insmod 报 `invalid module format` 或
   `Unknown symbol`），下一手是只把 `qca-nss-drv.ko` 换成 v17 那颗、`dp` / `ssdk`
   仍留基线内编 —— 前提是先核实基线 dp/ssdk 确实导出 26.1 那 7 个 dp/ssdk 符号。
+
+---
+
+## 27. 阶段二·第十轮：换基线到 xmb505 同源树，NSS 改回树内自编（2026-12-16）
+
+### 27.1 为什么换基线
+
+- 第二十一节到第二十六节，卡点始终是 `osif_nss_wifi_soc_setup` 拿 `nss register id -1`，
+  紧跟 `b15_dma_inv_range` Oops。第二十五节已排除「NSS 固件版本」（12.1→12.2 崩溃点一字未变）；
+  第二十六节把三颗预编译件（`qca-ssdk`/`qca-nss-dp`/`qca-nss-drv`）从同源 v17.0 rootfs
+  搬进承载包。真机串口（2026-12-16 复核）显示：`qca-ssdk module init succeeded` 之后，
+  **v17 的 `qca-nss-dp`** 打印 `EDMA ver 1 hw init / HW Reset completed`，随即在建 EDMA ring
+  做 DMA 映射时崩 —— `PC=dma_cache_maint_page`、`LR=b15_dma_map_area`，调用者在 `[qca_nss_dp]`
+  模块内部。本质是它把一个**野 page 指针**交给 `dma_map_page`。
+
+### 27.2 根因：跨内核树的二进制不能混用
+
+- 承载包里每颗 `.ko` 的内嵌构建路径都指向同一棵树、同一个构建者：
+  `/home/mosheng/ipq60xx/build_dir/target-arm_cortex-a7.../linux-ipq60xx_ipq60xx_32/linux-5.4.213`，
+  wifi 版本串 `qca-wifi-g7682368-dirty-lowmem-profile`。
+- 我们的内核是 `everything411/qsdk` 那棵树编的 5.4.213。两边 **vermagic 字符串相同**，只够通过
+  `insmod` 的表层检查；但 `qca-nss-dp` 是直接操作 EDMA 硬件寄存器、ring 内存与 DMA 的底层件，
+  两棵树在 `struct page` / DMA / ring 数据结构上的**二进制约定不一致**，第一次 `dma_map_page` 就踩空。
+- 第二十六节只核对了「函数名符号闭包」，没覆盖**数据结构与硬件行为契约**这层 —— 所以“符号全对”
+  并不等于“能跑”。这也解释了为什么 `ssdk` 不崩、`dp` 先崩：`ssdk` 主要管交换芯片/PHY 寄存器，
+  不碰 NSS EDMA ring 的 DMA。
+
+### 27.3 做法：默认基线换成 xmb505 同源树，NSS 改回树内自编
+
+- `scripts/fetch-base.sh` 默认 `--variant` 由 `primary` 改为 **`ax5`** =
+  `xmb505/ax5-32bit-wrt @ Redmi-AX5 @ fa6134e5c4a3`。它就是产出红米 AX5 可运行固件
+  （Nwrt / QSDK 12.2，`ipq60xx_32`）的那棵 QSDK 树。
+- 该树自带：AX5 设备树（`target/linux/ipq60xx/files/`）、AX5 镜像配方（`config@cp03-c1` +
+  `-squashfs-factory.ubi`）、**NSS 内编源码**（`qca/feeds/nss-host/qca-nss-{drv,dp}` 与 ssdk 的
+  `nohnat` 变体）、以及 `nwrt-wifi` 预编译无线栈包。
+- **NSS 提供者回到树内自编**：`configs/diffconfig-stage2` 把 `kmod-qca-nss-dp` /
+  `kmod-qca-ssdk-nohnat` / `kmod-qca-nss-drv` 三颗选回 `=y`（第二十六节曾显式关掉）。
+  它们与 `nwrt-wifi` 预编译 qca-wifi 出自**同一套 QSDK 12.2 / 同一内核 5.4.213**，
+  wifili 数据面注册配套。`build.sh` 的阶段二硬校验随之由「禁止选中」翻转为「三颗必须选上」。
+- **承载包不再自带那三颗 `.ko`**：`overlay/package/network/services/nwrt-wifi/files/rootfs.tgz`
+  先移除 `qca-ssdk.ko` / `qca-nss-dp.ko` / `qca-nss-drv.ko` 三颗模块与 `etc/init.d/qca-ssdk` /
+  `etc/init.d/qca-nss-drv` 两个 init 脚本（改由内编包提供）；本轮再移除随其失效的
+  `etc/rc.d/S16qca-ssdk` / `etc/rc.d/S70qca-nss-drv` 两个启动软链（悬空链接，目标已不存在）。
+  其余成员（`qca_ol`/`qdf`/`umac`/`wifi_3_0` 等 8 颗 wifi 件、固件、caldata）字节级保留。
+  `Package/nwrt-wifi` 的 `DEPENDS` 恢复上游写法，写回 `+kmod-qca-nss-drv`。
+  本轮包成员数 341 → 339，新 sha256 `d14c083d…`（两处门禁 + 三处文档同步）。
+- **两棵树结构几乎同源**，所以本仓既有资产在新基线下**继续适用、无需改动**：镜像配方
+  （`image/Makefile` 已收窄为单机型 `ipq6018-ax5`）、`ubinize-ipq60xx_32.cfg`、`scripts/mkits.sh`、
+  dts 落点（`overlay/qca/src/linux-5.4/arch/...`，因为外部内核树模式**只 ln -s、不复制 target files**）、
+  SMEM 分区解析器与 `patch-vendor-tree.sh` 的三项登记（新树 dts/Makefile 已登记 `ipq6018-ax5.dtb`，
+  该项幂等跳过；`pcie-qcom.c` 的 `qcom_pcie_set_link_speed` 签名与新树逐字一致，符号导出照旧）、
+  `ipq60xx_32/config-default`（本仓版含 256MB 档等 AX5 定制）。
+
+### 27.4 验证与待验
+
+- 本地：`bash -n`（`build.sh` / `apply-overlays.sh` / `fetch-base.sh`）通过；workflow YAML 解析通过；
+  `diffconfig-stage2` 三颗改回 `=y` 经 `merge_config_fragment` 的 keyof 语义核对为肯定形态；
+  承载包重打后 sha256 与两处门禁、成员抽样一致（模拟 CI 门禁全命中）。
+- 真机待验（换基线重编刷机）：`osif_nss_wifi_soc_setup` 的 `nss register id` 不再是 -1，
+  无 `b15_dma_inv_range` Oops；`qca-ssdk / qca-nss-dp / qca-nss-drv` 依次加载成功；
+  随后按 24.3 的私有栈 phy 路径出现 ath0 / ath1（wlan0 / wlan1），可在 LuCI 扫描。
+- 后备：若树内自编 NSS 与预编译 qca-wifi 仍不配套（`insmod` 报 `Unknown symbol`，或仍在
+  `osif_nss_wifi_soc_setup` 拿 -1），下一手是把 `qca-nss-drv.ko` 单独换回 `nwrt-wifi` 包内
+  v17.0 那颗（`dp`/`ssdk` 仍留树内自编），或整体回到第二十六节的「承载包自带三件套 + 关内编」形态。

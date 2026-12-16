@@ -36,8 +36,8 @@
 | `target/linux/ipq60xx/image/ubinize-ipq60xx_32.cfg` | 新增 | UBI 卷布局：`kernel` / `ubi_rootfs` / `rootfs_data`(autoresize)。 |
 | `target/linux/ipq60xx/image/Makefile` | **覆盖** | 比基线多 11 行：为 AX5 生成 `fit-ax5-nand.itb` 与 `*-squashfs-factory.ubi`。 |
 | `scripts/mkits.sh` | **覆盖** | 比基线多一行：让 `-c` 生效，FIT 的 configuration 节点名成为 `config@cp03-c1`。基线把 `-c` 解析进 `CONFIGDEF` 后从未使用，`include/image.mk` 传的配置名全落空、只剩 `config@1`；红米 AX5 的 U-Boot（高通 `config_select`）按板名挑 `/configurations` 节点，挑不到就报 `Config not available` 停在命令行。详见 `docs/troubleshooting.md` 第七节。 |
-| `package/network/services/nwrt-wifi/Makefile` 与同目录 `files/rootfs.tgz` | 新增（阶段二） | QSDK 专有无线栈（qca-wifi）的**预编译承载包**：8 颗 .ko（qca_ol/umac/qdf/wifi_3_0/mem_manager/ipq_cnss2/monitor/ath_pktlog）+ qca hostapd/wpa_supplicant + cnss2 守护 + `/lib/firmware/IPQ6018/` 固件 + QSDK 的 init 与配置胶水。10 MB 整包底盘**引用自** `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支）的同名文件，本仓另在其内追加了 NSS 加速核固件（`qca-nss0-retail.bin`/`qca-nss0.bin`），并参照上游
-  `AX5-NwrtKernel` v17.0 rootfs 做了四处对齐：**预置有效 `lib/firmware/IPQ6018/caldata.bin`**（上游做法是预置并让脚本跳过 ART 现场抽取，见 docs 第 24 节）、采用其 `lib/wifi/qcawificfg80211.sh`（qca 私有栈的 phy 路径）、`etc/config/wireless` 加 `force_hostapd_attach`、`lib/read_caldata_to_fs.sh` 恢复上游分支写法，当前 sha256 `8fc3b9f61b8d8fd56c9783c019784c5cd91ee549ca3a16c66a04faec6150b155`。`apply-overlays.sh` 与 `.github/workflows/build.yml` 会先按该 sha256 卡死校验、再断言包内 .ko / 固件 / 用户态工具在位；**改包后须同步这两处哈希常量**。 |
+| `package/network/services/nwrt-wifi/Makefile` 与同目录 `files/rootfs.tgz` | 新增（阶段二） | QSDK 专有无线栈（qca-wifi）的**预编译承载包**：8 颗 .ko（qca_ol/umac/qdf/wifi_3_0/mem_manager/ipq_cnss2/monitor/ath_pktlog）+ qca hostapd/wpa_supplicant + cnss2 守护 + `/lib/firmware/IPQ6018/` 固件 + QSDK 的 init 与配置胶水。10 MB 整包底盘**引用自** `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支）的同名文件；本仓在其内保留/追加以 NSS 加速核固件（`qca-nss0-retail.bin`/`qca-nss0.bin`）与预置 caldata，并在换基线到 xmb505 同源树时**移除了本仓曾自带的 NSS 三件套**（`qca-ssdk/dp/drv` 三颗 `.ko`、`etc/init.d/qca-ssdk` 与 `etc/init.d/qca-nss-drv` 两个 init 脚本，及对应的 `etc/rc.d/S16qca-ssdk`、`S70qca-nss-drv` 两个启动软链，均改由树内自编提供，避免与内编同名同路径撞 opkg）。并参照上游
+  `AX5-NwrtKernel` v17.0 rootfs 做了四处对齐：**预置有效 `lib/firmware/IPQ6018/caldata.bin`**（上游做法是预置并让脚本跳过 ART 现场抽取，见 docs 第 24 节）、采用其 `lib/wifi/qcawificfg80211.sh`（qca 私有栈的 phy 路径）、`etc/config/wireless` 加 `force_hostapd_attach`、`lib/read_caldata_to_fs.sh` 恢复上游分支写法，当前 sha256 `d14c083dcc96daa2486d0169bf758775e0c6bb3aea141527fbd942ac855f8425`。`apply-overlays.sh` 与 `.github/workflows/build.yml` 会先按该 sha256 卡死校验、再断言包内 .ko / 固件 / 用户态工具在位；**改包后须同步这两处哈希常量**。 |
 
 配套的定点登记（`scripts/patch-vendor-tree.sh`）做两件事：
 
@@ -122,10 +122,10 @@ ipq_cnss2.ko / mem_manager.ko -> 无外部依赖
 ```
 
 所以 `+kmod-cfg80211-linux` 是硬需求，少它 `qdf` 都起不来。`qca-nss-drv` 同样是硬需求，
-但它**不由基线的 `kmod-qca-nss-drv` 提供**：承载包自带 v17.0 的 `qca-ssdk.ko` /
-`qca-nss-dp.ko` / `qca-nss-drv.ko` 三件套（配套件，drv 的 9 个外部符号恰好由同一套
-dp/ssdk 提供），故阶段二显式关掉基线那三颗同名包 —— 两处都装会在 opkg 的
-`check_data_file_clashes` 处失败，详见 `docs/troubleshooting.md` 第 26 节。
+由**默认基线树内自编**的 `kmod-qca-nss-drv`（配套 `kmod-qca-nss-dp` / `kmod-qca-ssdk-nohnat`）提供 ——
+换基线到 xmb505 同源树后，树内自编的 NSS 与 `nwrt-wifi` 预编译 qca-wifi 出自同一套
+QSDK 12.2 / 同一内核 5.4.213，wifili 数据面注册配套；承载包已不再自带那三颗 `.ko`，
+故阶段二**必须选上**基线这三颗内编包（详见 `docs/troubleshooting.md` 第 27 节）。
 
 其中 `cfg80211.ko` **不在包里**，由 `package/kernel/linux/modules/wireless.mk` 的
 `KernelPackage/cfg80211-linux`（即 `kmod-cfg80211-linux`）从内核树 `net/wireless/` 现编 ——

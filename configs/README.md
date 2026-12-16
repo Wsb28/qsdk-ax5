@@ -18,7 +18,7 @@
 | `seed-targets.config` | **目标种子**：把子目标落定为 32 位 `ipq60xx_32`。`build.sh` 在 `.config` 为空时自动写入，随后 `make defconfig` 会保留该选择 | 全部阶段（前置） |
 | `../overlay/target/linux/ipq60xx/ipq60xx_32/config-default` | **内核侧配置**（子目标 `config-default`，随 overlay 铺入）：**只**落定「只在 `ARCH=arm` 下可见、通用/目标配置里都没有值」的符号（`ARCH_MULTIPLATFORM`、`ARCH_MULTI_V7`、`CPU_V7`、`VFP`、`NEON`，以及 QSDK 私有符号）。**上游已写过的符号一律不要重复写** | 全部阶段（随 overlay） |
 | `diffconfig-stage1` | 无无线过渡件：32 位目标 + NAND/UBI + LuCI，并明确不开 ath11k / qca-wifi | 阶段一 |
-| `diffconfig-stage2` | 在 stage1 基础上接入 **QSDK 专有无线栈**：`nwrt-wifi`（预编译整包，自带 NSS 内核三件套 `qca-ssdk` / `qca-nss-dp` / `qca-nss-drv`）+ 内核树版 `kmod-cfg80211-linux`；并**显式关掉**基线的 `kmod-qca-nss-{dp,ssdk-nohnat,drv}`（同名同路径，两边都选会撞 opkg 文件冲突，见 `../docs/troubleshooting.md` 第 26 节）。**不切 ath11k、不用 backports** —— IPQ6000 的无线就是 QCA 私有栈，理由与匹配性核对见 `../README.md` 与 `../overlay/README.md` | 阶段二 |
+| `diffconfig-stage2` | 在 stage1 基础上接入 **QSDK 专有无线栈**：`nwrt-wifi`（预编译整包）+ 内核树版 `kmod-cfg80211-linux`，并**选上**基线内编的 `kmod-qca-nss-{dp,ssdk-nohnat,drv}`（承载包已不再自带这三颗 `.ko`，改由树内自编提供，与预编译 qca-wifi 同源；缺一颗 `build.sh` 直接失败，见 `../docs/troubleshooting.md` 第 27 节）。**不切 ath11k、不用 backports** —— IPQ6000 的无线就是 QCA 私有栈，理由与匹配性核对见 `../README.md` 与 `../overlay/README.md` | 阶段二 |
 | `diffconfig-stage3`（待补） | 在 stage2 基础上接入 NSS 硬件加速与 CPU 调频 | 阶段三 |
 
 **必须先落定目标**：QSDK 的 `ipq60xx` 目标下有 `generic`（64 位，`CONFIG_ARM64=y`）与 `ipq60xx_32`（32 位，`cortex-a7`）两个子目标；空 `.config` 时 `make defconfig` 会默认落到 `generic`，编出的内核与固件架构不符。`seed-targets.config` 就是为这件事存在的。

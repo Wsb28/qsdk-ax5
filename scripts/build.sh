@@ -213,12 +213,16 @@ case "$(basename "${CONFIG_FILE:-}")" in
 		if ! grep -q '^CONFIG_PACKAGE_nwrt-wifi=y' .config; then
 			die "阶段二必须选 CONFIG_PACKAGE_nwrt-wifi=y（无线栈承载包），请检查 configs/diffconfig-stage2"
 		fi
+		# 默认基线（ax5 = xmb505/ax5-32bit-wrt @ Redmi-AX5）下，NSS 内核模块由**树内自编**
+		# 提供（与预编译 qca-wifi 同源）。承载包 nwrt-wifi 已不再自带 qca-ssdk/dp/drv
+		# 三颗 .ko（2026-12-16 换基线时移除，避免与内编同名同路径撞 opkg 文件冲突），
+		# 所以三颗内编包必须选上；任一颗缺失都直接失败（缺了无线起不来）。
 		for _sym in PACKAGE_kmod-qca-nss-dp PACKAGE_kmod-qca-ssdk-nohnat PACKAGE_kmod-qca-nss-drv; do
-			if grep -q "^CONFIG_${_sym}=y" .config; then
-				die "阶段二禁止选 ${_sym}：nwrt-wifi 承载包已自带同名同路径的预编译模块，两边都装会撞 opkg check_data_file_clashes（nwrt-wifi 直接装不上）；请确认 configs/diffconfig-stage2 里对应的 '# CONFIG_${_sym} is not set' 生效"
+			if ! grep -q "^CONFIG_${_sym}=y" .config; then
+				die "阶段二必须选 ${_sym}=y：NSS 内核模块由默认基线树内自编提供（与预编译 qca-wifi 同源），承载包已不再自带这三颗 .ko，缺了 osif_nss_wifi_soc_setup 会拿 nss register -1。请检查 configs/diffconfig-stage2"
 			fi
 		done
-		log "阶段二 NSS 提供者唯一性校验通过：ssdk / dp / drv 三颗均不由基线 feed 包提供"
+		log "阶段二 NSS 提供者校验通过：ssdk / dp / drv 三颗均由默认基线内编包提供（与 nwrt-wifi 预编译件同源）"
 		;;
 esac
 
