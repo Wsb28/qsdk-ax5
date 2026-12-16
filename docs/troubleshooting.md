@@ -1672,3 +1672,53 @@ make[2]: *** [package/Makefile:68: package/install] Error 255
 - 后备：若树内自编 NSS 与预编译 qca-wifi 仍不配套（`insmod` 报 `Unknown symbol`，或仍在
   `osif_nss_wifi_soc_setup` 拿 -1），下一手是把 `qca-nss-drv.ko` 单独换回 `nwrt-wifi` 包内
   v17.0 那颗（`dp`/`ssdk` 仍留树内自编），或整体回到第二十六节的「承载包自带三件套 + 关内编」形态。
+## 28. 阶段二·第十一轮：换基线后首次全量构建，卡在宿主包 libjson-c（2026-12-16，CI run 49872923393）
+
+### 28.1 现象
+
+- `build-full`（`variant=ax5`、`stage=2`）全量构建跑到 19:17:49 断掉，退出码 2，**没有任何固件产物**。
+- 失败链（`build` 步骤日志尾部）：
+  `configure: error: C compiler cannot create executables`（`build_dir/hostpkg/json-c-0.12.1`）
+  → `make[3]: *** [.../json-c-0.12.1/.configured] Error 77`
+  → `make[2]: *** [package/Makefile:117: package/libs/libjson-c/host/compile] Error 2`
+  → `make[1]: *** [.../stamp/.package_compile] Error 2`
+  → `make: *** [toplevel.mk:254: world] Error 2`。
+- 断点在**宿主（x86_64）包的编译**上，连内核都还没编完 —— 不是无线栈、也不是 NSS 的问题。
+
+### 28.2 根因：基线树里写死了 GCC 14 专有的 `-Wno-error=` 选项
+
+- xmb505 树 `package/libs/libjson-c/Makefile` 第 33 行：
+  `HOST_CFLAGS += -Wno-implicit-fallthrough -Wno-error=calloc-transposed-args`。
+- `-Wcalloc-transposed-args` 是 **GCC 14** 才引入的警告名，这一行无条件带上、没有版本判断。
+- GCC 对「**未知警告名**的 `-Wno-error=`」**不是给警告，而是直接致命报错**：
+  `cc1: error: '-Wno-error=calloc-transposed-args': no option '-Wcalloc-transposed-args'; did you mean '-Wmemset-transposed-args'?`（exit 1）。
+  GitHub `ubuntu-22.04` runner 的系统 gcc 是 **11.4.0**；本地同版本 gcc 实测复现一致。
+- 于是 autoconf 得到 `checking whether the C compiler works... no`，json-c 的 host 版 configure 中止。
+- 为什么同批的 usign / ncurses 没事、只有 json-c 挂：这个选项**只写在 libjson-c 自己的 Makefile** 里，
+  不是全局 `HOST_CFLAGS`（该字面量在本仓与基线树里只在那一处出现）。
+
+### 28.3 修法：宿主 gcc 自适应，只删「当前 gcc 不认识」的选项
+
+- `scripts/patch-vendor-tree.sh` 新增任务 4 `adapt_host_cflags_for_runner_gcc`：
+  - 用宿主 gcc 逐个探测 `-Wno-error=<名字>` 是否被识别（`gcc -Wno-error=X -c probe.c`）；
+  - **认识就原样保留**（例如将来 runner 升到 GCC 14），**不认识才删**；删完断言行数不变、
+    被删选项不再出现、文件里仍有 CFLAGS/CXXFLAGS 变量；沿用既有任务的「落盘前自检 + 失败即 die」。
+- 候选范围 = 定点文件 `package/libs/libjson-c/Makefile` + `package/`、`include/`、`rules.mk` 下
+  含 `-Wno-error=` 的 `Makefile`/`*.mk`（跳过 `feeds/`、`build_dir/`），一次把同类隐患清干净。
+- 该任务由 `apply-overlays.sh` 收尾调用 `patch-vendor-tree.sh` 时自动执行，本地与云端同一条路径。
+
+### 28.4 换基线本身没问题（本轮 CI 已证实）
+
+- `build` 步骤日志：`[build] 阶段二 NSS 提供者校验通过：ssdk / dp / drv 三颗均由默认基线内编包提供（与 nwrt-wifi 预编译件同源）`
+  —— 第二十七节的核心目标（NSS 改回树内自编、消除跨树二进制混用）在真实构建里成立。
+- 同一条日志里，32 位子目标落定、内核 NEW 符号落定、overlay/dts/parsers 登记断言、
+  阶段二硬校验全部通过；构建纯粹死在宿主包的编译器兼容性上。
+- 因此本节修复与第二十七节的基线选择**互不冲突**：改的是「基线树里写死的 GCC 版本假设」，不是基线本身。
+
+### 28.5 待验
+
+- 重跑 `build-full`（`variant=ax5`、`stage=2`）：`package_compile` 不再停在 libjson-c，
+  应一路走到 `bin/targets/ipq60xx/ipq60xx_32/` 产出 `*-squashfs-factory.ubi` 与 `*-sysupgrade.bin`。
+- 若还有别的宿主包报同样的 `C compiler cannot create executables`，先看它是不是也写死了
+  某个「当前 gcc 不认识」的 `-Wno-error=` 选项 —— 任务 4 已把 `package/`、`include/` 纳入扫描范围，
+  正常情况下会被一并清掉。

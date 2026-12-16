@@ -10,7 +10,7 @@
 # 因此改内核树里「已存在的文件」只有两条路：整份覆盖走 overlay/，
 # 单点登记走本脚本（可校验、可重复执行、不改基线仓本身）。
 #
-# 本脚本做两件登记，都定点、幂等、锚点缺失即报错，不做猜测式插入：
+# 本脚本做四件定点改动，都幂等、锚点缺失即报错，不做猜测式插入：
 #
 #   1) AX5 设备树：把 ipq6018-ax5.dtb 登记进内核树
 #      arch/arm/boot/dts/Makefile 的 dtb-$(CONFIG_ARCH_QCOM) 列表。
@@ -27,6 +27,16 @@
 #      compatible 谁都匹配不上，结果就是「整片 NAND 认得出、一个 MTD 分区也不建」，
 #      UBI 无从 attach、卡在 Waiting for root device（真机日志实证，见 docs/troubleshooting.md）。
 #      注意：只铺源文件而不登记 Kconfig/Makefile，等于没编进去 —— 这正是上一轮踩的坑。
+#
+#   3) PCIe 符号导出：把内核树 pcie-qcom.c 里 static 的 qcom_pcie_set_link_speed
+#      提升为全局并补一个 pcie_set_link_width，供树外 ipq_cnss2.ko 解析符号。
+#
+#   4) 宿主 GCC 适配：清掉基线树里「当前宿主 gcc 不认识」的 -Wno-error= 选项。
+#      xmb505 树的 package/libs/libjson-c/Makefile 无条件写了
+#      -Wno-error=calloc-transposed-args（GCC 14 才有的警告名）；GCC 11/12/13 对
+#      「未知警告名的 -Wno-error=」不是警告而是致命错误，json-c 的 host 版 configure
+#      会直接判「C compiler cannot create executables」，全量构建在宿主包阶段就断掉。
+#      只删宿主 gcc 明确不认识的选项，认识的（如 GCC 14 上）原样保留。
 #
 # 用法：
 #   ./scripts/patch-vendor-tree.sh --tree ../qsdk
@@ -376,7 +386,129 @@ PYPATCH
 	log "已导出 pcie_set_link_speed/width（pcie-qcom.c）供 ipq_cnss2.ko 解析"
 }
 
+# ============================================================
+# 任务 4：适配宿主（runner）GCC —— 清掉基线树里当前 gcc 不认识的 -Wno-error= 选项
+# ============================================================
+# 为什么：xmb505 树的 package/libs/libjson-c/Makefile 第 33 行无条件写了
+#   HOST_CFLAGS += -Wno-implicit-fallthrough -Wno-error=calloc-transposed-args
+# -Wcalloc-transposed-args 是 GCC 14 才引入的警告名。GCC 11/12/13（GitHub
+# ubuntu-22.04 runner 是 11.4.0）遇到「未知警告名的 -Wno-error=」不是给警告，
+# 而是直接致命报错：
+#   cc1: error: '-Wno-error=calloc-transposed-args': no option '-Wcalloc-transposed-args'
+# 于是 json-c 的 host 版 configure 判「C compiler cannot create executables」
+# （.configured Error 77 → package_compile Error 2），整条全量构建在宿主包阶段
+# 就断掉，跟内核、无线栈、NSS 都无关（实测复现，见 docs/troubleshooting.md 第 28 节）。
+# 做法：只删「宿主 gcc 明确不认识」的 -Wno-error= 选项，宿主 gcc 认识的（例如
+# GCC 14 上的这个选项）原样保留；逐文件断言行数不变、被删选项不再出现。
+adapt_host_cflags_for_runner_gcc() {
+	if ! command -v gcc >/dev/null 2>&1; then
+		log "警告：宿主没有 gcc，跳过宿主 gcc 适配（正常构建本就需要 gcc）"
+		return 0
+	fi
+
+	local PROBE_C PROBE_O
+	PROBE_C="$TMPDIR_P/gcc_probe.c"
+	PROBE_O="$TMPDIR_P/gcc_probe.o"
+	printf 'int main(void){return 0;}\n' > "$PROBE_C"
+	log "宿主 gcc：$(gcc -dumpversion 2>/dev/null || echo unknown)"
+
+	# ---------- 收候选文件：定点 + 包层/公共 include 里含 -Wno-error= 的 Makefile/*.mk ----------
+	local -a FILES=()
+	local f
+	f="$TREE/package/libs/libjson-c/Makefile"
+	if [ -f "$f" ]; then FILES+=("$f"); fi
+
+	local -a ROOTS=()
+	if [ -d "$TREE/package" ]; then ROOTS+=("$TREE/package"); fi
+	if [ -d "$TREE/include" ]; then ROOTS+=("$TREE/include"); fi
+	if [ -f "$TREE/rules.mk" ]; then ROOTS+=("$TREE/rules.mk"); fi
+	if [ "${#ROOTS[@]}" -gt 0 ]; then
+		local x
+		while IFS= read -r x; do
+			if [ -n "$x" ]; then FILES+=("$x"); fi
+		done < <(grep -rlE --include='Makefile' --include='*.mk' \
+				--exclude-dir=feeds --exclude-dir=build_dir \
+				-- '-Wno-error=[A-Za-z0-9_-]+' "${ROOTS[@]}" 2>/dev/null || true)
+	fi
+
+	# 去重（保持首次出现顺序）
+	local -a UNIQ=()
+	local item dup
+	for item in "${FILES[@]}"; do
+		dup=0
+		for f in "${UNIQ[@]}"; do
+			if [ "$f" = "$item" ]; then dup=1; break; fi
+		done
+		if [ "$dup" = "0" ]; then UNIQ+=("$item"); fi
+	done
+	if [ "${#UNIQ[@]}" -eq 0 ]; then
+		log "包层/公共 include 里没有 -Wno-error= 选项，跳过"
+		return 0
+	fi
+
+	# ---------- 逐文件处理 ----------
+	local changed=0 opt names
+	for f in "${UNIQ[@]}"; do
+		[ -f "$f" ] || continue
+		names="$(grep -oE -- '-Wno-error=[A-Za-z0-9_-]+' "$f" | sort -u || true)"
+		[ -n "$names" ] || continue
+
+		local -a DROP=()
+		while IFS= read -r opt; do
+			[ -n "$opt" ] || continue
+			if gcc "$opt" -c "$PROBE_C" -o "$PROBE_O" >/dev/null 2>&1; then
+				log "保留 $opt（宿主 gcc 认识）@ ${f#"$TREE"/}"
+			else
+				log "待清除 $opt（宿主 gcc 不认识）@ ${f#"$TREE"/}"
+				DROP+=("$opt")
+			fi
+		done <<< "$names"
+		if [ "${#DROP[@]}" -eq 0 ]; then continue; fi
+
+		if [ "$DRY_RUN" = "1" ]; then
+			log "dry-run：将从 ${f#"$TREE"/} 清除 ${DROP[*]}"
+			changed=1
+			continue
+		fi
+
+		local BEFORE AFTER
+		BEFORE="$(mktemp -p "$TMPDIR_P")"
+		AFTER="$(mktemp -p "$TMPDIR_P")"
+		cp "$f" "$BEFORE"
+
+		local -a SEDARGS=()
+		for opt in "${DROP[@]}"; do
+			SEDARGS+=(-e "s/[[:space:]]*${opt}//g")
+		done
+		sed "${SEDARGS[@]}" "$BEFORE" > "$AFTER"
+
+		# --- 落盘前自检 ---
+		if [ "$(line_count "$AFTER")" -ne "$(line_count "$BEFORE")" ]; then
+			die "$f 清除选项后行数变化，已放弃改动"
+		fi
+		for opt in "${DROP[@]}"; do
+			if grep -qF -- "$opt" "$AFTER"; then
+				die "$f 清除后仍残留 $opt，已放弃改动"
+			fi
+		done
+		if ! grep -qE '(HOST_)?(C|CXX)FLAGS' "$AFTER"; then
+			die "$f 清除后看不到 CFLAGS/CXXFLAGS 变量，疑似改坏，已放弃改动"
+		fi
+
+		cat "$AFTER" > "$f"
+		log "已清除 ${DROP[*]} @ ${f#"$TREE"/}"
+		echo "---- ${f#"$TREE"/} 改动预览 ----" >&2
+		diff -u "$BEFORE" "$f" >&2 || true
+		changed=1
+	done
+
+	if [ "$changed" = "0" ]; then
+		log "宿主 gcc 与树内 -Wno-error= 选项相容，无需改动"
+	fi
+}
+
 register_ax5_dtb
 register_smem_parser
 export_pcie_link_symbols
+adapt_host_cflags_for_runner_gcc
 log "完成"

@@ -59,8 +59,8 @@
 
 | 阶段 | 状态 | 备注 |
 | --- | --- | --- |
-| 0 | 未开始 | 骨架已就绪，待首次完整构建 |
-| 1 | 草稿 | DTS 与镜像配方草稿已入 `overlay/`，未编译验证 |
-| 2 | 进行中 | 路线已定 QSDK 原生 qca-wifi（预编译 `nwrt-wifi` 整包）；vermagic 与模块依赖已核对（见 `troubleshooting.md` 第二十一节），待首次编译 + 真机验证 |
+| 0 | 已完成 | 基线与环境已固定（`fetch-base.sh`，默认 `ax5` 同源树），云端全量构建可复现 |
+| 1 | 已完成 | 32 位 UBI 形态真机打通，出 `factory.ubi` + `sysupgrade.bin`（见 `troubleshooting.md` 第二十节） |
+| 2 | 进行中 | 路线为 QSDK 原生 qca-wifi + **NSS 树内自编**（已换基线到 xmb505 同源树，见第二十七节）；本轮补宿主 gcc 适配、修掉 CI 构建中断（第二十八节），待 stage2 全量构建出件 + 真机验证 |
 | 3 | 未开始 | — |
 | 4 | 未开始 | 参考 `openwrt-ipq60xx/openwrt-legacy`（已含 `redmi,ax5`） |

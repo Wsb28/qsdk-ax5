@@ -129,8 +129,9 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
 ./scripts/fetch-base.sh --variant ax5 --dest ../qsdk
 
 # 3. 铺入本仓 overlay（DTS / 镜像配方 / SMEM 分区解析器）
-#    收尾会自动做三件事：把 ipq6018-ax5.dtb 登记进内核树的 dts/Makefile；
+#    收尾会自动做四件事：把 ipq6018-ax5.dtb 登记进内核树的 dts/Makefile；
 #    把 SMEM 分区解析器接进内核树 drivers/mtd/parsers 的 Kconfig 与 Makefile；
+#    清掉基线树里「当前宿主 gcc 不认识」的 -Wno-error= 选项（如 libjson-c 那个 GCC 14 专有项）；
 #    给内核配置阶段插入「NEW 符号自动落定」，避免 QSDK 私有符号让 syncconfig 打地鼠。
 #    登记结果就地断言（dts 列表 / parsers Kconfig / parsers Makefile / 解析器源码），缺一处直接失败。
 ./scripts/apply-overlays.sh --tree ../qsdk
