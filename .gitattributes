@@ -1,0 +1,20 @@
+# 二进制资产禁止 Git 做任何换行/编码转换。
+#
+# 本仓的 overlay 里带了一份 10 MB 的预编译无线栈整包
+# （overlay/package/network/services/nwrt-wifi/files/rootfs.tgz），
+# 被 Git 做过换行或编码转换就会解不出可用的 .ko，而故障要到真机
+# insmod 时才暴露。这里把二进制扩展名一律标成 binary。
+#
+# 注：根 .gitignore 排除的是 *.ko / *.bin / *.ubi / *.itb / *.img 这些「散件」，
+#     *.tgz 不在排除之列 —— rootfs.tgz 是要随仓走的。
+
+*.tgz  binary
+*.tar  binary
+*.gz   binary
+*.xz   binary
+*.bz2  binary
+*.ko   binary
+*.bin  binary
+*.ubi  binary
+*.itb  binary
+*.img  binary

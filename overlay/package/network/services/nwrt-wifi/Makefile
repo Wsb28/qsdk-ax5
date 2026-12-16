@@ -8,6 +8,25 @@
 #   qcawificfg80211.sh（私有栈 phy 路径）、etc/config/wireless 加 force_hostapd_attach、
 #   read_caldata_to_fs.sh 恢复上游分支写法（见 docs/troubleshooting.md 第 24 节）。
 #
+# 2026-12-16 追加 NSS 内核三件套（治 osif_nss_wifi_soc_setup 的 "nss register id -1"）：
+#   真机日志显示 qca-wifi 在 osif_nss_wifi_soc_setup() 向 NSS 注册 wifili 接口失败
+#   （nss register id -1，随后 b15_dma_inv_range Oops）。根因不是 NSS 固件版本，
+#   而是承载包只带了 wifi 8 颗 .ko、缺它们 depends 的 NSS 内核驱动：qca_ol/umac/
+#   wifi_3_0 的 modinfo 都写着 depends=...,qca-nss-drv,...，没有 drv 提供
+#   nss_register_wifi_* / nss_wifi_* 这组 __ksymtab 符号，wifili 必然注册不上。
+#   现从同一参照件 AX5-NwrtKernel v17.0 rootfs 原样补入（vermagic 同为
+#   5.4.213 SMP preempt mod_unload ARMv7 p2v8，字节级 sha 已核对）：
+#     lib/modules/5.4.213/qca-ssdk.ko    （交换芯片，无外部依赖）
+#     lib/modules/5.4.213/qca-nss-dp.ko  （depends qca-ssdk，EDMA 网口）
+#     lib/modules/5.4.213/qca-nss-drv.ko （depends qca-nss-dp,qca-ssdk，NSS 核心，
+#                                         导出 208 个 nss_* 符号）
+#   并补 init.d/qca-ssdk、init.d/qca-nss-drv 两个实体脚本（包内 rc.d 的
+#   S16qca-ssdk / S70qca-nss-drv 原本是指向缺失实体的悬空软链）。加载由
+#   S11qcawifi-config-cmd 的 boot_dependency() 按 ssdk→dp→drv 顺序 insmod，
+#   每步都有 [ -f /lib/modules/*/xxx.ko ] 存在判断。已闭包核对：qca_ol 的 25 个、
+#   umac 的 7 个、wifi_3_0 的 nss_* 未定义引用，在新 drv 导出集合中缺失数为 0。
+#   ecm/bridge-mgr/pppoe/vlan/macsec/mcs 等加速件非无线启动必需，本次不引入。
+#
 # 上游自述：Binary port of the proprietary QSDK WiFi stack, extracted from a
 #   running NWRT (QSDK 12.2, ipq60xx_32) install. vermagic matches our kernel
 #   (5.4.213 SMP preempt mod_unload ARMv7 p2v8), so the modules load as-is.

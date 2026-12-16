@@ -40,7 +40,7 @@ SRC="$TREE/$REL_SUBDIR"
 mkdir -p "$OUT"
 
 # 需要收集的产物类型
-PATTERNS=("*.ubi" "*.bin" "*.itb" "*uImage*" "*.manifest" "*config")
+PATTERNS=("*.ubi" "*.bin" "*.itb" "*uImage*" "*.manifest")
 found=0
 for pat in "${PATTERNS[@]}"; do
 	# shellcheck disable=SC2086
@@ -50,8 +50,6 @@ for pat in "${PATTERNS[@]}"; do
 		found=$((found + 1))
 	done
 done
-
-[ -e "$SRC/.config" ] && cp ".config" "$OUT/"
 
 [ "$found" -gt 0 ] || die "在 $SRC 下没找到任何预期产物"
 
