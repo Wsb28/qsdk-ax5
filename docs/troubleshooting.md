@@ -1236,3 +1236,61 @@ cnss: ERR: ASSERT at line 4064 ... -> kernel panic -> Rebooting in 3 seconds
   `qcom,board_id =` 残留（grep 命中仅注释）；wcnss/etr/m3 三段地址紧邻不重叠断言通过。
 - 真机仍待上机：预期不再出现 OVERLAP 与 `bdwlan.b08`，cnss2 改加载 `bdwlan.bin` 完成
   FW ready，随后出现 wlan 接口。
+
+---
+
+## 22. 阶段二·第五轮：FW ready 后握手失败 —— NSS 加速核固件缺失（致命）+ caldata 板名不匹配（次要）
+
+第五轮串口（2026-12-16，前四轮的 Unknown symbol / No bdf_addr / Need more memory /
+bdwlan.b08 / OVERLAP 全部消除）：cnss2 完成 Q6 上电、QMI WLFW connected、bdf/regdb
+下载成功，但随后两条新问题导致 `ol_ath_soc_attach` 超时：
+
+### 22.1 致命：NSS 核心固件 qca-nss0.bin 缺失，NSS 协处理器没起来
+
+- 日志铁证（启动早期，NSS core probe）：
+  `nss core: qca-nss0.bin: request_firmware failed: -2`
+  `nss core: failed to load firmware: -12`，随后 qca-wifi 侧 `nss register id -1`。
+- 因果链：qca_ol / umac / wifi_3_0 三颗模块的 depends 与数据面都依赖 NSS 加速核。
+  NSS 核固件加载失败 → NSS 不注册 → qca-wifi 在 soc attach 阶段等不到 NSS 数据面就绪，
+  约 6 秒后 `ol_ath_soc_attach: Failed to receive control message (timeout)`，
+  `ol_ath_ahb_probe: failure ret -5` → ASSERT(ath_ahb.c:1487) → panic 重启。
+- 为什么缺：stage2 只选了内核模块 `kmod-qca-nss-drv`，没选 NSS **固件**包。
+  QSDK 里固件是独立包 `qca-nss-fw-cp-retail`（IPQ6018 属 CP 平台），其 Makefile 从
+  `http://qcawebsrvr.qualcomm.com/...` 下载，该地址公网/GitHub Runner 均不可达
+  （实测 502 / 连接失败），所以不能靠 `make download` 拉，必须内置二进制。
+- 加载机制：`qca-nss-drv` 的 hotplug（`10-qca-nss-fw`）在 `DEVICENAME=qca-nss0*` 时，
+  优先 enterprise、否则把 `/lib/firmware/qca-nss0-retail.bin` 软链成
+  `/lib/firmware/qca-nss0.bin` 供内核 request_firmware。
+- 修法（不依赖高通服务器）：从一台能正常出无线的 Nwrt 同型固件 rootfs 卷
+  （squashfs）取出 `lib/firmware/qca-nss0.bin`（862792 字节，
+  md5 db98d466280c99b77adbce53e55526ad），原样塞进 nwrt-wifi 包的 rootfs.tgz，
+  同时放两份：`lib/firmware/qca-nss0-retail.bin`（hotplug 默认选它）与
+  `lib/firmware/qca-nss0.bin`（兼容直接按无后缀名请求的路径）。
+  性质同 bdwlan/q6_fw，均为高通专有固件二进制的原样承载。
+
+### 22.2 次要：caldata 板名不匹配，caldata.bin 从未生成（WARN，非致命）
+
+- 日志：`cnss[2]: WARN: Caldata not present. Skipping caldata download:
+  IPQ6018/caldata.bin`。
+- 根因：`lib/read_caldata_to_fs.sh` 用
+  `board=ap$(board_name | awk -F'ap' '{print$2}')` 取板名再匹配 `ap-cp*)` 等分支。
+  本机 board_name 是 `redmi,ax5`，不含 "ap"，awk 取空 → board 退化成 "ap"，
+  匹配不到任何分支 → 不从 `0:ART`（日志确认分区存在，0x980000-0xa00000）抽取
+  校准数据，`/lib/firmware/IPQ6018/caldata.bin` 永不生成。
+- 修法：在取 board 变量后加一个 redmi,ax5 → ap-cp03-c1 的显式映射，
+  走与参考固件一致的 `ap-cp*)` 分支（从 0:ART skip=4096 抽 bdwlan.bin 等长校准）。
+  这是 WARN 级（Nwrt 同型也能在无 caldata 时先起），但补上后射频校准才完整，
+  避免后续扫描/功率异常。
+
+### 22.3 落点与验证
+
+- 两处都改在预编译承载包内部：
+  `overlay/package/network/services/nwrt-wifi/files/rootfs.tgz`
+  （新增 2 个 qca-nss0 固件文件、patch read_caldata_to_fs.sh），
+  重新解包→改→`tar czf` 重打包；不改内核、不改 DTS、不改构建工作流。
+- 校验：新包内两份 nss0 固件 md5 与参考件一致；read_caldata `sh -n` 通过、
+  含 `redmi,ax5) board="ap-cp03-c1"`；原有 IPQ6018 无线固件（bdwlan.bin /
+  q6_fw.* / regdb.bin）与 8 颗 .ko 均仍在。
+- 真机待验：预期 NSS core probe 不再 -12、无 `nss register id -1`，
+  qca-wifi 收到 control message 完成 attach，出现 wlan0；
+  且不再有 `Caldata not present` 告警。
