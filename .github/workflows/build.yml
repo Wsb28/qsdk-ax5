@@ -83,7 +83,8 @@ jobs:
           # 另一个包，都不该进到全量编译 —— 真机 insmod 报 invalid module format 时
           # 才发现，代价是一次几小时的编译加一轮刷机。这里在 push 阶段就卡死。
           f="overlay/package/network/services/nwrt-wifi/files/rootfs.tgz"
-          want="602a3a2f70ad6b8cc9665e25894d9c4f793cc1656c9c7a6d95681b35c7259646"
+          # 与 scripts/apply-overlays.sh 里的 WIFI_TGZ_SHA256 是同一个值；改包后两处都要同步。
+          want="0e932f0cbd98c886f2a955639f94070926abf6178e3e893678e73c84e6816956"
           got="$(sha256sum "$f" | awk '{print $1}')"
           [ "$got" = "$want" ] || { echo "rootfs.tgz 校验失败：期望 $want，实际 $got"; exit 1; }
           for w in ./lib/modules/5.4.213/qca_ol.ko ./lib/modules/5.4.213/umac.ko \

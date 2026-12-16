@@ -54,9 +54,9 @@ scripts/extract-nwrt-assets.sh backup/Nwrt-ipq6018-redmi_ax5-ap.bin out/nwrt-ass
 
 - 无线固件与校准文件来自上游 ath11k 固件仓库或本机原厂分区，各自从其许可。
 - **例外**：`overlay/package/network/services/nwrt-wifi/files/rootfs.tgz` 是 Qualcomm
-  **专有的 qca-wifi 无线栈二进制**（内核模块 + 用户态 + IPQ6018 固件）。它原样引用自
-  `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支）的同名文件，本仓未改其中任何字节，sha256
-  `602a3a2f70ad6b8cc9665e25894d9c4f793cc1656c9c7a6d95681b35c7259646`。放进本仓只因
+  **专有的 qca-wifi 无线栈二进制**（内核模块 + 用户态 + IPQ6018 固件）。它底盘取自
+  `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支）的同名文件，本仓在其上追加了 NSS 固件（`qca-nss0-retail.bin`/`qca-nss0.bin`）与一处校准脚本（`lib/read_caldata_to_fs.sh`），当前 sha256
+  `0e932f0cbd98c886f2a955639f94070926abf6178e3e893678e73c84e6816956`。放进本仓只因
   **编译期必需**（本基线没有 qca-wifi 驱动本体源码，见 `../overlay/README.md`）；
   仅用于个人机器的本地移植，**请勿再分发该文件或含它的固件**。
 - 已知可用的 Nwrt 固件仅作**对标与提取来源**，不作为本仓产物再分发。

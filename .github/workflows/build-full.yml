@@ -199,6 +199,7 @@ jobs:
             overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts \
             overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi \
             overlay/qca/src/linux-5.4/drivers/mtd/parsers/qcom_smem_part.c \
+            overlay/package/network/services/nwrt-wifi/files/rootfs.tgz \
             scripts/patch-kernel-config-stage.sh \
             scripts/patch-vendor-tree.sh
           # 设备树与 SMEM 分区解析器的登记结果：这几处缺任一处，真机都会表现为
@@ -232,7 +233,10 @@ jobs:
           bash ./scripts/build.sh "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: 校验配置目标与内核选项（必须 32 位 ipq60xx_32）
-        if: always()
+        # 只在构建步骤真正执行过时才断言子目标：若上游步骤（如 overlay 铺入）已失败，
+        # 构建会被跳过，此时 .config 仍是基线树自带的那份（子目标 generic），
+        # 据它报「子目标错误」只是被牵连出的假警报、会误导排查方向。
+        if: ${{ always() && steps.build.outcome != 'skipped' }}
         env:
           QS: ${{ steps.disk.outputs.qs_root }}
         run: |

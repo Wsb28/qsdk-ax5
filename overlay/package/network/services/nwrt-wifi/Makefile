@@ -2,7 +2,8 @@
 #
 # 上游原文：xmb505/ax5-32bit-wrt（Redmi-AX5 分支）
 #   package/network/services/nwrt-wifi/Makefile，1007 字节。
-#   本仓为逐字节等价的引用（只补中文注释，下面的包定义一字未改）。
+#   本仓的 Makefile 为逐字节等价的引用（只补中文注释，下面的包定义一字未改）；
+#   但同目录 files/rootfs.tgz 已在本仓追加了 NSS 固件与一处校准脚本补丁。
 #
 # 上游自述：Binary port of the proprietary QSDK WiFi stack, extracted from a
 #   running NWRT (QSDK 12.2, ipq60xx_32) install. vermagic matches our kernel

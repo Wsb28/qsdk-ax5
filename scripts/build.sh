@@ -139,26 +139,19 @@ log "step 3/4: 配置 .config"
 
 # 1) 目标种子：QSDK 的 ipq60xx 目标下有 generic 与 ipq60xx_32 两个子目标，
 #    generic/config-default 是 64 位（CONFIG_64BIT=y / CONFIG_ARM64=y）。
-#    空 .config（或基线树自带的 .config，例如某一分支就在仓库里放了默认配置）时
-#    `make defconfig` 都会落到 generic，日志表现为 "# Selected subtarget: generic"，
-#    编出的固件架构不符；红米 AX5（IPQ6000，cortex-a7）必须走 32 位 ipq60xx_32。
+#    基线树 everything411/qsdk@ipq60xx 仓库里就提交了一份 283 KB 的 .config，
+#    其子目标即 generic；本仓各次构建都不该沿用它（架构不符），
+#    红米 AX5（IPQ6000，cortex-a7）必须走 32 位 ipq60xx_32。
 #
-#    只要「要按本仓库的可复现配置构建」（给了 --stage/--config，或没有任何 .config），
-#    就用种子强制落定目标，不能依赖 .config 是否为空——基线树可能自带一份非空 .config。
+#    故这里不再区分 .config 是否为空、是否给了 --stage/--config：
+#    一律先写入本仓种子再 make defconfig，避免「没传 --stage 时沿用基线 .config
+#    而落到 generic」这一类难查的错。
 SEED="$REPO_ROOT/configs/seed-targets.config"
-FORCE_SEED=0
-if [ -n "$CONFIG_FILE" ]; then
-	FORCE_SEED=1
-elif [ ! -s .config ]; then
-	FORCE_SEED=1
-fi
-if [ "$FORCE_SEED" = "1" ]; then
-	if [ -f "$SEED" ]; then
-		cp -f "$SEED" .config
-		log "已写入目标种子：$(basename "$SEED")（ipq60xx_32）"
-	else
-		log "警告：未见 configs/seed-targets.config，目标可能被默认成 64 位 generic"
-	fi
+if [ -f "$SEED" ]; then
+	cp -f "$SEED" .config
+	log "已写入目标种子：$(basename "$SEED")（ipq60xx_32）"
+else
+	log "警告：未见 configs/seed-targets.config，目标可能被默认成 64 位 generic"
 fi
 
 # 2) 先以种子/已有 .config 为底跑一次 defconfig，把目标与符号表展开。

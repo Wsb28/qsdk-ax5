@@ -908,11 +908,11 @@ wifi_3_0.ko   -> qca_ol,qdf,qca-nss-drv,umac,cfg80211
 
 ### 21.5 整包入库 + sha256 卡死
 
-`rootfs.tgz` 是 10 MB 的二进制 tar，从上游原样引进。它被 Git 做换行转换、传输截断，或被人换成
+`rootfs.tgz` 是 10 MB 的二进制 tar，底盘取自上游 `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支）；本仓在其上追加了 NSS 固件（`qca-nss0-retail.bin` / `qca-nss0.bin`）并 patch 了校准脚本 `lib/read_caldata_to_fs.sh`（见第 22 节）。它被 Git 做换行转换、传输截断，或被人换成
 另一个包，都不该继续往下编——一路走到真机才看到 `invalid module format` 的代价太高。
 `scripts/apply-overlays.sh` 因此加了两道：先按 sha256 卡死
-（`602a3a2f70ad6b8cc9665e25894d9c4f793cc1656c9c7a6d95681b35c7259646`），
-再断言包内 `.ko` / 固件 / 用户态工具在位。另加根 `.gitattributes` 把二进制扩展名标成 `binary`。
+（`0e932f0cbd98c886f2a955639f94070926abf6178e3e893678e73c84e6816956`），
+再断言包内 `.ko` / 固件 / 用户态工具在位。该 sha256 在 `scripts/apply-overlays.sh` 与 `.github/workflows/build.yml` 各写一份，**改包后两处都要同步**，漏一处 CI 会直接在这一关卡死。另加根 `.gitattributes` 把二进制扩展名标成 `binary`。
 
 ### 21.6 配错了会怎么表现（便于对照日志）
 

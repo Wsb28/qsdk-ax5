@@ -123,9 +123,11 @@ if [ "$DRY_RUN" = "0" ]; then
 		# 预编译无线栈整包校验。这是 10 MB 的二进制 tar：被 Git 做换行转换、
 		# 传输截断，或被人换成另一个包，都不该继续往下编 —— 一路走到真机才看到
 		# "insmod: invalid module format" 的代价太高。这里按 sha256 卡死。
-		# 期望值取自上游 xmb505/ax5-32bit-wrt（Redmi-AX5 分支）该文件本身。
+		# 期望值是本仓当前承载包本身（底盘来自上游 xmb505/ax5-32bit-wrt/Redmi-AX5，
+		# 另在其内追加了 NSS 固件并 patch 了 read_caldata_to_fs.sh）。
+		# 同一值在 .github/workflows/build.yml 也写了一份，改包后两处都要同步。
 		WIFI_TGZ="$TREE/package/network/services/nwrt-wifi/files/rootfs.tgz"
-		WIFI_TGZ_SHA256="602a3a2f70ad6b8cc9665e25894d9c4f793cc1656c9c7a6d95681b35c7259646"
+		WIFI_TGZ_SHA256="0e932f0cbd98c886f2a955639f94070926abf6178e3e893678e73c84e6816956"
 		_got_sha="$(sha256sum "$WIFI_TGZ" | awk '{print $1}')"
 		[ "$_got_sha" = "$WIFI_TGZ_SHA256" ] \
 			|| die "nwrt-wifi 的 rootfs.tgz 校验失败：期望 $WIFI_TGZ_SHA256，实际 $_got_sha"
