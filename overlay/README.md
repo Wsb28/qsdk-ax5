@@ -37,7 +37,7 @@
 | `target/linux/ipq60xx/image/Makefile` | **覆盖** | 比基线多 11 行：为 AX5 生成 `fit-ax5-nand.itb` 与 `*-squashfs-factory.ubi`。 |
 | `scripts/mkits.sh` | **覆盖** | 比基线多一行：让 `-c` 生效，FIT 的 configuration 节点名成为 `config@cp03-c1`。基线把 `-c` 解析进 `CONFIGDEF` 后从未使用，`include/image.mk` 传的配置名全落空、只剩 `config@1`；红米 AX5 的 U-Boot（高通 `config_select`）按板名挑 `/configurations` 节点，挑不到就报 `Config not available` 停在命令行。详见 `docs/troubleshooting.md` 第七节。 |
 | `package/network/services/nwrt-wifi/Makefile` 与同目录 `files/rootfs.tgz` | 新增（阶段二） | QSDK 专有无线栈（qca-wifi）的**预编译承载包**：8 颗 .ko（qca_ol/umac/qdf/wifi_3_0/mem_manager/ipq_cnss2/monitor/ath_pktlog）+ qca hostapd/wpa_supplicant + cnss2 守护 + `/lib/firmware/IPQ6018/` 固件 + QSDK 的 init 与配置胶水。10 MB 整包底盘**引用自** `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支）的同名文件，本仓另在其内追加了 NSS 加速核固件（`qca-nss0-retail.bin`/`qca-nss0.bin`），并参照上游
-  `AX5-NwrtKernel` v17.0 rootfs 做了四处对齐：**预置有效 `lib/firmware/IPQ6018/caldata.bin`**（上游做法是预置并让脚本跳过 ART 现场抽取，见 docs 第 24 节）、采用其 `lib/wifi/qcawificfg80211.sh`（qca 私有栈的 phy 路径）、`etc/config/wireless` 加 `force_hostapd_attach`、`lib/read_caldata_to_fs.sh` 恢复上游分支写法，当前 sha256 `9e904de2fc3a59bf8e5950deb100474c29c8faed9066131b25f1d74d33611c95`。`apply-overlays.sh` 与 `.github/workflows/build.yml` 会先按该 sha256 卡死校验、再断言包内 .ko / 固件 / 用户态工具在位；**改包后须同步这两处哈希常量**。 |
+  `AX5-NwrtKernel` v17.0 rootfs 做了四处对齐：**预置有效 `lib/firmware/IPQ6018/caldata.bin`**（上游做法是预置并让脚本跳过 ART 现场抽取，见 docs 第 24 节）、采用其 `lib/wifi/qcawificfg80211.sh`（qca 私有栈的 phy 路径）、`etc/config/wireless` 加 `force_hostapd_attach`、`lib/read_caldata_to_fs.sh` 恢复上游分支写法，当前 sha256 `8503a8abc0370a553c23c09545a9e8a998da3dbc6fcd5cad86af9724b1cee034`。`apply-overlays.sh` 与 `.github/workflows/build.yml` 会先按该 sha256 卡死校验、再断言包内 .ko / 固件 / 用户态工具在位；**改包后须同步这两处哈希常量**。 |
 
 配套的定点登记（`scripts/patch-vendor-tree.sh`）做两件事：
 

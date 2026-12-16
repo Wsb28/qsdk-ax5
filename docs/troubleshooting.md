@@ -913,7 +913,7 @@ wifi_3_0.ko   -> qca_ol,qdf,qca-nss-drv,umac,cfg80211
 `wireless` 加 `force_hostapd_attach`、`read_caldata_to_fs.sh` 恢复上游分支写法，见第 24 节）。它被 Git 做换行转换、传输截断，或被人换成
 另一个包，都不该继续往下编——一路走到真机才看到 `invalid module format` 的代价太高。
 `scripts/apply-overlays.sh` 因此加了两道：先按 sha256 卡死
-（`9e904de2fc3a59bf8e5950deb100474c29c8faed9066131b25f1d74d33611c95`），
+（`8503a8abc0370a553c23c09545a9e8a998da3dbc6fcd5cad86af9724b1cee034`），
 再断言包内 `.ko` / 固件 / 用户态工具在位。该 sha256 在 `scripts/apply-overlays.sh` 与 `.github/workflows/build.yml` 各写一份，**改包后两处都要同步**，漏一处 CI 会直接在这一关卡死。另加根 `.gitattributes` 把二进制扩展名标成 `binary`。
 
 ### 21.6 配错了会怎么表现（便于对照日志）
@@ -1443,7 +1443,7 @@ bdwlan.b08 / OVERLAP 全部消除）：cnss2 完成 Q6 上电、QMI WLFW connect
   新包 caldata.bin sha256 `b33fc54f…` 与上游一致；三处 phy 路径就位；
   `read_caldata_to_fs.sh` 分支为 `ap-cp* | ap | redmi,ax5*)` 且首检 caldata 存在；
   `wireless` 两段 wifi-device 均带 `force_hostapd_attach`；`sh -n` 通过。
-  两处门禁常量同步为 `9e904de2…`，必需件断言新增 caldata.bin。
+  两处门禁常量已随后续轮次更新（当前见 `apply-overlays.sh`/`build.yml`），必需件断言新增 caldata.bin。
 - 真机待验：preinit 阶段脚本因 caldata 已存在直接退出（不再有 `mtdblock8 I/O error`、
   不再有 0x00 校准），cnss2 下载 65536 B 有效校准，Q6 不再 `phyrf_bdf.c:618` ASSERT；
   qca-wifi 完成 attach 后 `iw phy` 能取到 phy 名 → 出现 ath0/ath1（wlan0/wlan1），
@@ -1452,3 +1452,75 @@ bdwlan.b08 / OVERLAP 全部消除）：cnss2 完成 Q6 上电、QMI WLFW connect
 > 后续增强（不属本轮）：① 用 MTD **字符设备** `/dev/mtd<N>`（正确的 raw/OOB 处理）
 > 读取本机 `0:ART`，取得本机自身校准与 MAC 以替换预置件；② 若要把 NSS 固件选择改成
 > 上游的 `10-qca-nss-fw` 符号链接机制也可，但当前实体文件方式已验证可用，无需动。
+
+## 25. 阶段二·第八轮：NSS 固件版本必须与 qca-wifi 配套（12.1 → 12.2）（2026-12-16）
+
+第七轮（v17 对齐）之后，串口第一次一路走到 **FW ready 之后的 NSS 数据面注册**，
+旧的 ASSERT（`No bdf_addr` / `Need more memory` / `phyrf_bdf.c:618`）全部消失，
+但出现一个全新的、也是此前从未走到的崩溃。
+
+### 25.1 现象：NSS core 已 boot，却在 wifili 注册后内核 Oops
+
+- `nss core 0 booted successfully`（NSS 加速核本身已正常上电运行）。
+- Q6 上电、`QMI WLFW service connected`、`regdb.bin`/`bdwlan.bin` 下载成功、
+  `FW ready received`，cnss2 侧全部正常；`Caldata not present` 为 WARN（预置 caldata
+  已随 v17 对齐包在位，本轮日志取自对齐前那版，仅作旁证）。
+- 紧接着：
+  `osif_nss_wifi_soc_setup: nss-wifili:#1 register wifili function for soc 25`
+  `osif_nss_wifi_soc_setup: nss register id -1 nss config 3 Target Type 19`
+- 随后内核 Oops：
+  `Unable to handle kernel paging request at virtual address 89aa8f00`
+  `PC is at b15_dma_inv_range` ← `arm_dma_map_page` ← `qdf(_163)` ← `qca_ol` 一串
+  `_1362/_1389/_1463/_2489/_2113/_557/_1602/_2304` ← `ipq_cnss2(_237)`，
+  调用链起于 `rproc_boot` 完成后的 qca-wifi probe，最终 panic + 3 秒重启，两次复现。
+
+含义：qca-wifi 在向 NSS 注册 wifili（`Target Type 19`）时拿到 `id -1`（注册失败），
+但上层未中止，继续对一个无效/未初始化缓冲做 DMA map，cache 维护指令
+（`b15_dma_inv_range`，Cortex-A7 的 dcache invalidate by MVA）打到无有效页表的地址，
+触发 translation page fault。**根因不在 DMA/coherent pool，而在 NSS 注册握手失败。**
+
+### 25.2 根因：包内 NSS 固件是 12.1，与这套 wifi 主机驱动期望的 12.2 不配套
+
+- 8 颗 wifi `.ko`（qca_ol / umac / qdf / wifi_3_0 / mem_manager / ipq_cnss2 /
+  monitor / ath_pktlog）与 v17.0 rootfs 内对应文件 **sha256 逐字节相同**，主机侧同源。
+- 唯一版本错位的是 NSS 固件：
+  - 本仓追加的实体：`qca-nss0-retail.bin` 862792 B，`strings` 内为
+    **`NSS.FW.12.1-069-CP.R`**（取自另一台参考固件，能让 NSS core boot，但与本套
+    wifi 驱动的 wifili 注册协议不匹配）。
+  - v17.0（能出双频）：`qca-nss0-retail.bin` 861416 B，
+    **`NSS.FW.12.2-156-CP.R`**。
+- NSS 固件能 boot 只代表 NSS 核与内核侧 `qca-nss-drv` 的基础握手通过；wifi 主机驱动
+  还要按自身编译期约定的 wifili 接口版本（`Target Type 19`、`nss_register_wifili_if`
+  等，已确认 v17 的 `qca-nss-drv.ko` 导出了 `nss_register_wifili_if` /
+  `nss_wifili_thread_scheme_alloc` 等全套 wifi3.0 接口）与 NSS 固件二次握手。
+  12.1 固件不识别这次注册 → `id -1` → 上层沿用无效上下文 → DMA Oops。
+- 教训：**NSS core booted 不等于 NSS wifi 数据面可用**；判据要看
+  `osif_nss_wifi_soc_setup ... register ... id` 是否为非 -1，而不是只看 boot 日志。
+
+### 25.3 修法：两份实体 NSS 固件都换成 v17 的 12.2-156
+
+- 沿用本仓"直接放实体文件"的加载方式（内核 `request_firmware("qca-nss0.bin")`
+  直读，已验证能加载；不引入 v17 的 `10-qca-nss-fw` hotplug 指针/符号链接机制，
+  改动最小），把包内 `lib/firmware/qca-nss0.bin` 与 `qca-nss0-retail.bin`
+  **两份实体**都替换为 v17 的 861416 B `NSS.FW.12.2-156-CP.R`
+  （sha256 `d1a32f13…`）。
+- 重打包仍为"以原包为源逐成员复制"：341 个成员仅这两个的内容/size 变化，
+  其余 339 个（8 颗 .ko、IPQ6018 全部固件、caldata.bin、符号链接、mode/uid/gid/mtime）
+  字节级保留。
+- 两处门禁（`scripts/apply-overlays.sh`、`.github/workflows/build.yml`）的必需件
+  抽样新增 `qca-nss0.bin` / `qca-nss0-retail.bin`，sha256 常量更新为新包值
+  `8503a8ab…`；以后若有人换回 12.1 旧固件，push 阶段即被拦下。
+
+### 25.4 验证与待验
+
+- 本地：新旧包成员集合一致（341=341）；逐成员 sha256 仅两个 NSS 固件不同，
+  其余内容与元数据全等；两份新固件 `strings` 均报 `NSS.FW.12.2-156-CP.R`；
+  两处门禁逻辑用真实包模拟全部命中；`bash -n`、workflow YAML 解析通过。
+- 真机待验（阶段 2 重编刷机）：`osif_nss_wifi_soc_setup` 的 `nss register id`
+  不再是 -1，不再有 `b15_dma_inv_range` Oops；qca-wifi 完成 attach，
+  随后按 24.3 的私有栈 phy 路径出现 ath0/ath1（wlan0/wlan1），可在 LuCI 扫描。
+- 后备：若换 12.2 固件后仍 `id -1`，再排查内核侧 `qca-nss-drv`——本仓该模块由基线
+  开源源码内建编译，而 v17 用的是随固件配套的预编译 `qca-nss-drv.ko`（330616 B，
+  vermagic 同为 `5.4.213 SMP preempt mod_unload ARMv7 p2v8`，含全套 wifi3.0 导出）。
+  届时可评估改用 v17 的预编译 NSS 模块（需把内建改为模块化并核对符号闭包），
+  属下一步，不在本轮最小改动内。

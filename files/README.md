@@ -59,7 +59,7 @@ scripts/extract-nwrt-assets.sh backup/Nwrt-ipq6018-redmi_ax5-ap.bin out/nwrt-ass
   `AX5-NwrtKernel` v17.0 rootfs 对齐了四处（预置有效 `caldata.bin`、采用其 `qcawificfg80211.sh`、
   `wireless` 加 `force_hostapd_attach`、恢复 `read_caldata_to_fs.sh` 上游分支写法；详见
   docs/troubleshooting.md 第 24 节），当前 sha256
-  `9e904de2fc3a59bf8e5950deb100474c29c8faed9066131b25f1d74d33611c95`。放进本仓只因
+  `8503a8abc0370a553c23c09545a9e8a998da3dbc6fcd5cad86af9724b1cee034`。放进本仓只因
   **编译期必需**（本基线没有 qca-wifi 驱动本体源码，见 `../overlay/README.md`）；
   仅用于个人机器的本地移植，**请勿再分发该文件或含它的固件**。
 - 已知可用的 Nwrt 固件仅作**对标与提取来源**，不作为本仓产物再分发。

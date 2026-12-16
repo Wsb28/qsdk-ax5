@@ -129,7 +129,7 @@ if [ "$DRY_RUN" = "0" ]; then
 		# read_caldata_to_fs.sh 恢复上游分支写法。NSS 固件为本仓追加，见 docs 第 24 节）。
 		# 同一值在 .github/workflows/build.yml 也写了一份，改包后两处都要同步。
 		WIFI_TGZ="$TREE/package/network/services/nwrt-wifi/files/rootfs.tgz"
-		WIFI_TGZ_SHA256="9e904de2fc3a59bf8e5950deb100474c29c8faed9066131b25f1d74d33611c95"
+		WIFI_TGZ_SHA256="8503a8abc0370a553c23c09545a9e8a998da3dbc6fcd5cad86af9724b1cee034"
 		_got_sha="$(sha256sum "$WIFI_TGZ" | awk '{print $1}')"
 		[ "$_got_sha" = "$WIFI_TGZ_SHA256" ] \
 			|| die "nwrt-wifi 的 rootfs.tgz 校验失败：期望 $WIFI_TGZ_SHA256，实际 $_got_sha"
@@ -139,6 +139,7 @@ if [ "$DRY_RUN" = "0" ]; then
 		for _want in ./lib/modules/5.4.213/qca_ol.ko ./lib/modules/5.4.213/qdf.ko \
 			./lib/modules/5.4.213/umac.ko ./lib/modules/5.4.213/wifi_3_0.ko \
 			./lib/firmware/IPQ6018/q6_fw.mdt ./lib/firmware/IPQ6018/caldata.bin \
+			./lib/firmware/qca-nss0.bin ./lib/firmware/qca-nss0-retail.bin \
 			./usr/sbin/cfg80211tool ./lib/wifi/qcawifi.sh; do
 			printf '%s\n' "$_tar_list" | grep -qxF "$_want" \
 				|| die "rootfs.tgz 内缺少 $_want（包被换过？）"
