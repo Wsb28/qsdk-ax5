@@ -911,7 +911,7 @@ wifi_3_0.ko   -> qca_ol,qdf,qca-nss-drv,umac,cfg80211
 `rootfs.tgz` 是 10 MB 的二进制 tar，底盘取自上游 `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支）；本仓在其上追加了 NSS 固件（`qca-nss0-retail.bin` / `qca-nss0.bin`）并 patch 了校准脚本 `lib/read_caldata_to_fs.sh`（见第 22 节）。它被 Git 做换行转换、传输截断，或被人换成
 另一个包，都不该继续往下编——一路走到真机才看到 `invalid module format` 的代价太高。
 `scripts/apply-overlays.sh` 因此加了两道：先按 sha256 卡死
-（`0e932f0cbd98c886f2a955639f94070926abf6178e3e893678e73c84e6816956`），
+（`cec4854c11a6384bb73e9cc374830bb852b9b9ce19f74c280355b8e2539953c7`），
 再断言包内 `.ko` / 固件 / 用户态工具在位。该 sha256 在 `scripts/apply-overlays.sh` 与 `.github/workflows/build.yml` 各写一份，**改包后两处都要同步**，漏一处 CI 会直接在这一关卡死。另加根 `.gitattributes` 把二进制扩展名标成 `binary`。
 
 ### 21.6 配错了会怎么表现（便于对照日志）
@@ -1270,6 +1270,13 @@ bdwlan.b08 / OVERLAP 全部消除）：cnss2 完成 Q6 上电、QMI WLFW connect
 
 ### 22.2 次要：caldata 板名不匹配，caldata.bin 从未生成（WARN，非致命）
 
+> **【第六轮真机订正：本节的"修法"是错的，已回退，见第 23 节】**
+> 按本节加 `redmi,ax5 -> ap-cp03-c1` 映射后，脚本用 mtdblock（块设备）从
+> `0:ART` skip=4096 抽取，触发 NAND ECC `I/O error`，反而生成全 0x00 的
+> caldata.bin，导致 Q6 在 `phyrf_bdf.c:618` ASSERT。最终修法是**删除该映射、
+> 保持"不生成 caldata、由 bdwlan.bin 兜底"**（即本节描述的原始 WARN 行为）。
+
+
 - 日志：`cnss[2]: WARN: Caldata not present. Skipping caldata download:
   IPQ6018/caldata.bin`。
 - 根因：`lib/read_caldata_to_fs.sh` 用
@@ -1294,3 +1301,73 @@ bdwlan.b08 / OVERLAP 全部消除）：cnss2 完成 Q6 上电、QMI WLFW connect
 - 真机待验：预期 NSS core probe 不再 -12、无 `nss register id -1`，
   qca-wifi 收到 control message 完成 attach，出现 wlan0；
   且不再有 `Caldata not present` 告警。
+
+---
+
+## 23. 阶段二·第六轮：NSS 已 boot，caldata 抽取读到全 0x00 致 Q6 `phyrf_bdf.c:618` ASSERT（致命）
+
+第六轮串口（2026-12-16）确认第五轮的 NSS 固件修复**完全生效**，崩溃点只剩 caldata 一处，
+且根因就是第 22.2 节引入的那条 `redmi,ax5 -> ap-cp03-c1` 映射（一次错误的"WARN 修复"）。
+
+### 23.1 进展：此前所有断点清零，NSS 正常
+
+- `nss_driver - fw of size 862792 bytes copied ...`，随后
+  `nss core 0 booted successfully` —— 不再有 `request_firmware failed: -2`
+  与 `failed to load firmware: -12`，也没有 `nss register id -1`。
+- Q6 上电、`QMI WLFW service connected`、regdb.bin（24348）、bdwlan.bin（65536）
+  均下载成功；`mem mode [2]`，21.12 的内存预留 WARNING 仍在但合格
+  （预留 0x2800000 > 请求 0x2740000）。
+- 崩溃推进到 caldata 这一最后环节。
+
+### 23.2 致命链：映射让脚本 dd 块设备读 ART，ECC 失败产出全 0 校谁数据
+
+- overlay 挂载时（行 565-568）已出现：
+  `blk_update_request: I/O error, dev mtdblock8, sector 120 ...`
+  `dd: /dev/mtdblock8: I/O error`。
+  mtdblock8 即 `0:ART`（分区 0x980000-0xa00000）。
+- `read_caldata_to_fs.sh` 的 `ap-cp*)` 分支执行
+  `dd if=$mtdblock of=.../IPQ6018/caldata.bin bs=1 count=$FILESIZE skip=4096`，
+  `$mtdblock` 由 `find_mtd_part 0:ART` 得到，是 **mtdblock 块设备**。
+  本机 ART 是 NAND 特殊 raw/ECC 布局，块设备按当前 ECC 模式读 offset 4096
+  处触发 ECC 校验失败（logical block 15），`dd` 提前中断。
+- 脚本**不检查 dd 返回值**，仍把残缺缓冲区（有效部分全是 0x00）拷成
+  `/lib/firmware/IPQ6018/caldata.bin`。于是 cnss2 这次不再"skip"，而是
+  `Downloading BDF: IPQ6018/caldata.bin, size: 57344`，把一份全 0 校准传给 Q6。
+- Q6 固件解析这份空校准立即：
+  `fatal error received ... phyrf_bdf.c:618 Assertion 0 failed`
+  -> `XXX TARGET ASSERTED XXX` -> qca_ol `ath_ahb.c:1195` 断言
+  -> `Oops - undefined instruction` -> kernel panic，看门狗 3 秒重启。两次启动复现。
+
+### 23.3 修法：回退 22.2 的映射，保持"无 caldata、bdwlan.bin 兜底"
+
+- 删除 `do_load_ipq4019_board_bin()` 里我加的
+  `case "$(board_name)" in redmi,ax5) board="ap-cp03-c1";; esac`。
+- 删除后板名 `redmi,ax5` 不含 "ap"，board 变量退化为 "ap"，匹配不到任何
+  `ap-cp*)` 分支 -> **不生成 caldata.bin** -> cnss2 回到
+  `Caldata not present. Skipping caldata download`（INFO/WARN，非致命），
+  射频校准由包内已验证、且与 Nwrt 参考件 md5 一致的 `bdwlan.bin` 兜底。
+- 这与"能出无线的 Nwrt 参考固件"行为完全一致（其 wifi 流程即无 caldata、
+  仅 bdwlan.bin）。教训：把一条无害 INFO/WARN 当成缺陷去"修"，在没有可靠
+  ART 原始读取通道时会引入致命回归；先恢复到参考行为跑通，再议是否做真 caldata。
+
+### 23.4 落点与验证
+
+- 仅改承载包内一个脚本：
+  `overlay/package/network/services/nwrt-wifi/files/rootfs.tgz`
+  内 `./lib/read_caldata_to_fs.sh`（删除 redmi 映射块，保留说明性注释）。
+  采用"单条目替换"重打包：以原包为源逐成员复制、仅替换该脚本，
+  其余条目（含 8 颗 .ko、qca-nss0 双固件、全部 symlink 与 mode/uid/gid/mtime）
+  字节级保留。
+- 本地验证：新旧包条目集合 diff 为空；逐成员元数据仅目标脚本 size 变化；
+  脚本内已无 `redmi,ax5) board=` 映射；`sh -n` 通过（644 未变）；
+  sha256 门禁（`apply-overlays.sh` 与 `build.yml` 两处常量）及 7 件必需件、
+  NSS 双固件在位断言全部通过。改包后已同步这两处哈希常量。
+- 真机待验：预期 overlay 阶段不再有 `mtdblock8 ... I/O error`，
+  cnss2 不再 `Downloading caldata.bin`、改回 skip，Q6 不再
+  `phyrf_bdf.c:618` ASSERT；qca-wifi 完成 FW ready/attach 后出现 wlan0，
+  可在 LuCI 扫描。
+
+> 若日后确需启用本机真实校准（改善功率/信道一致性），正路是改用 OpenWrt
+> 主线对 IPQ 板的 caldata 抽取方式（MTD **字符设备** `/dev/mtd<N>` + 正确的
+> raw/OOB 处理，必要时 `caldata_valid`/补 MAC），而不是直接 `dd` mtdblock；
+> 该项属"跑通之后的增强"，不在当前最小改动范围内。

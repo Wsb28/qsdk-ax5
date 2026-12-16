@@ -127,7 +127,7 @@ if [ "$DRY_RUN" = "0" ]; then
 		# 另在其内追加了 NSS 固件并 patch 了 read_caldata_to_fs.sh）。
 		# 同一值在 .github/workflows/build.yml 也写了一份，改包后两处都要同步。
 		WIFI_TGZ="$TREE/package/network/services/nwrt-wifi/files/rootfs.tgz"
-		WIFI_TGZ_SHA256="0e932f0cbd98c886f2a955639f94070926abf6178e3e893678e73c84e6816956"
+		WIFI_TGZ_SHA256="cec4854c11a6384bb73e9cc374830bb852b9b9ce19f74c280355b8e2539953c7"
 		_got_sha="$(sha256sum "$WIFI_TGZ" | awk '{print $1}')"
 		[ "$_got_sha" = "$WIFI_TGZ_SHA256" ] \
 			|| die "nwrt-wifi 的 rootfs.tgz 校验失败：期望 $WIFI_TGZ_SHA256，实际 $_got_sha"
