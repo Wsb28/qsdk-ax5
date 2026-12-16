@@ -203,26 +203,36 @@ else
 	die "目标错误：CONFIG_TARGET_SUBTARGET=\"${SUBTARGET:-<空>}\"，应为 ipq60xx_32；QSDK 空 defconfig 默认会选 64 位 generic，请确认 configs/seed-targets.config 已生效"
 fi
 
-# 6) 硬校验：阶段二的 NSS 提供者唯一性。
-#    承载包 nwrt-wifi 自带 v17.0 的预编译 qca-ssdk.ko / qca-nss-dp.ko / qca-nss-drv.ko，
-#    基线内编的同名三包若也选上，两边写同一批文件，会在 package/install 阶段被
-#    opkg check_data_file_clashes 拒绝（nwrt-wifi 装不上），而那时前面几十分钟编译
-#    已经白跑。这里在 defconfig 收敛之后再核一遍：只要有一颗被 select 回来就立刻失败。
+# 6) 硬校验：阶段二的 NSS 提供者唯一性（ssdk/dp 内编，drv 用承载包 v17 配套预编译件）。
+#    2026-12-17 真机确认：现编 ssdk / qca-nss-dp / NSS core 0 正常，但现编 qca-nss-drv 与
+#    预编译 qca-wifi 的 wifili 消息 ABI 有版本代差（nss register id -1 -> HTC 长度不符 ->
+#    DMA 崩溃）。故 drv 改由 nwrt-wifi 承载包随 rootfs.tgz 下发 v17 配套预编译件，
+#    ssdk / dp 仍走内编。内编 drv 若被 select 回来，会与包内 qca-nss-drv.ko 写同一路径，
+#    在 package/install 阶段触发 opkg check_data_file_clashes。defconfig 收敛后再核一遍。
 case "$(basename "${CONFIG_FILE:-}")" in
 	diffconfig-stage2)
 		if ! grep -q '^CONFIG_PACKAGE_nwrt-wifi=y' .config; then
 			die "阶段二必须选 CONFIG_PACKAGE_nwrt-wifi=y（无线栈承载包），请检查 configs/diffconfig-stage2"
 		fi
-		# 默认基线（ax5 = xmb505/ax5-32bit-wrt @ Redmi-AX5）下，NSS 内核模块由**树内自编**
-		# 提供（与预编译 qca-wifi 同源）。承载包 nwrt-wifi 已不再自带 qca-ssdk/dp/drv
-		# 三颗 .ko（2026-12-16 换基线时移除，避免与内编同名同路径撞 opkg 文件冲突），
-		# 所以三颗内编包必须选上；任一颗缺失都直接失败（缺了无线起不来）。
-		for _sym in PACKAGE_kmod-qca-nss-dp PACKAGE_kmod-qca-ssdk-nohnat PACKAGE_kmod-qca-nss-drv; do
+		# ssdk / dp 必须由默认基线（ax5 = xmb505/ax5-32bit-wrt @ Redmi-AX5）内编提供。
+		# 这两颗不参与 wifili 消息通道，真机已验证现编正常（EDMA ring / NSS core 0 OK）。
+		for _sym in PACKAGE_kmod-qca-nss-dp PACKAGE_kmod-qca-ssdk-nohnat; do
 			if ! grep -q "^CONFIG_${_sym}=y" .config; then
-				die "阶段二必须选 ${_sym}=y：NSS 内核模块由默认基线树内自编提供（与预编译 qca-wifi 同源），承载包已不再自带这三颗 .ko，缺了 osif_nss_wifi_soc_setup 会拿 nss register -1。请检查 configs/diffconfig-stage2"
+				die "阶段二必须选 ${_sym}=y：ssdk / qca-nss-dp 由默认基线树内自编提供（真机验证正常）。请检查 configs/diffconfig-stage2"
 			fi
 		done
-		log "阶段二 NSS 提供者校验通过：ssdk / dp / drv 三颗均由默认基线内编包提供（与 nwrt-wifi 预编译件同源）"
+		# drv 必须**关闭内编**：它改由 nwrt-wifi 承载包内的 v17 配套预编译 qca-nss-drv.ko
+		# 提供，与 qca-wifi(g7682368) 的 wifili ABI 严格配套。内编 drv 与之 wifili ABI 不匹配。
+		if ! grep -q '^# CONFIG_PACKAGE_kmod-qca-nss-drv is not set$' .config; then
+			die "阶段二必须关闭 CONFIG_PACKAGE_kmod-qca-nss-drv（# ... is not set）：现编 drv 与预编译 qca-wifi 的 wifili ABI 不匹配（真机 nss register id -1）。drv 由 nwrt-wifi 承载包的 v17 配套预编译件提供。请检查 configs/diffconfig-stage2"
+		fi
+		# 存在性证据：承载包 rootfs.tgz 内必须确实带 v17 配套 qca-nss-drv.ko，
+		# 否则关内编后 drv 缺位，umac/qca_ol/wifi_3_0 无法满足依赖。
+		_drv_pkg="overlay/package/network/services/nwrt-wifi/files/rootfs.tgz"
+		if [ ! -f "$_drv_pkg" ] || ! tar tzf "$_drv_pkg" 2>/dev/null | grep -q '^\./lib/modules/[^/]*/qca-nss-drv\.ko$'; then
+			die "承载包 $_drv_pkg 内缺少 lib/modules/<ver>/qca-nss-drv.ko（v17 配套预编译件）；已关闭内编 drv，包内必须带这颗。"
+		fi
+		log "阶段二 NSS 提供者校验通过：ssdk / dp 由默认基线内编，drv 由承载包 v17 配套预编译件提供（与 qca-wifi wifili ABI 同源）"
 		;;
 esac
 

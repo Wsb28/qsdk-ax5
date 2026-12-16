@@ -2,26 +2,31 @@
 #
 # 上游原文：xmb505/ax5-32bit-wrt（Redmi-AX5 分支）
 #   package/network/services/nwrt-wifi/Makefile，1007 字节。
-#   本仓的 Makefile 沿上游包定义（只补中文注释），**与上游一致**：DEPENDS 里带
-#   +kmod-qca-nss-drv —— NSS 内核模块由默认基线树内自编提供，与预编译 qca-wifi 同源。
-#   同目录 files/rootfs.tgz 已在本仓移除自带的 qca-ssdk/dp/drv 三颗 .ko（改由内编提供，
-#   否则与内编同名同路径会撞 opkg 文件冲突），并参照上游 AX5-NwrtKernel 分支的 v17.0
-#   rootfs 对齐四处：预置有效 lib/firmware/IPQ6018/caldata.bin、采用其 qcawificfg80211.sh
-#   （私有栈 phy 路径）、etc/config/wireless 加 force_hostapd_attach、
+#   2026-12-17 起 DEPENDS 调整为 +kmod-qca-nss-dp +kmod-qca-ssdk-nohnat（这两颗走基线
+#   内编，真机验证正常）；**不再依赖 +kmod-qca-nss-drv** —— 现编 drv 与包内预编译
+#   qca-wifi 的 wifili ABI 不匹配，drv 改由本包随 rootfs.tgz 下发 v17 配套预编译件。
+#   同目录 files/rootfs.tgz 内不含 qca-ssdk/qca-nss-dp（这两颗由基线内编提供），但**保留
+#   一颗 qca-nss-drv.ko**（v17.0 配套预编译件，2026-12-17 加回）。另参照上游
+#   AX5-NwrtKernel 分支的 v17.0 rootfs 对齐四处：预置有效 lib/firmware/IPQ6018/caldata.bin、
+#   采用其 qcawificfg80211.sh（私有栈 phy 路径）、etc/config/wireless 加 force_hostapd_attach、
 #   read_caldata_to_fs.sh 恢复上游分支写法（见 docs/troubleshooting.md 第 24 节）。
 #
-# 2026-12-16 换基线到 xmb505/ax5-32bit-wrt @ Redmi-AX5，NSS 提供者随之改回**内编**：
-#   旧基线（everything411/qsdk）的内编 NSS 与包内预编译 qca-wifi（NWRT QSDK 12.2）
-#   跨树混用，真机恒定在 osif_nss_wifi_soc_setup 处 "nss register id -1" ->
-#   b15_dma_inv_range Oops（换 12.1->12.2 固件崩溃点不变，证明不是固件版本问题；
-#   直接搬用另一棵树的预编译 dp/ssdk/drv 三件套也在 qca-nss-dp 的 DMA 映射处崩）。
-#   新基线树自带 NSS 源码（qca/feeds/nss-host/qca-nss-{drv,dp}、ssdk 的 nohnat 变体），
-#   与 nwrt-wifi 预编译 qca-wifi 出自同一套 QSDK 12.2 / 同一内核 5.4.213，wifili
-#   数据面注册配套。故本包不再自带那三颗 .ko，改由 kmod-qca-nss-{drv,dp} /
-#   kmod-qca-ssdk-nohnat 内编提供，DEPENDS 写 +kmod-qca-nss-drv。
+# NSS 提供者的来龙去脉（详见 docs/troubleshooting.md 第 27、29 节）：
+#   2026-12-16 换基线到 xmb505/ax5-32bit-wrt @ Redmi-AX5，ssdk/dp/drv 全部走内编，
+#   消除了旧基线（everything411/qsdk）跨树混用导致的 EDMA DMA 崩溃。
+#   2026-12-17 真机复验：现编 ssdk/qca-nss-dp/NSS core 0 正常，但**现编 qca-nss-drv 与
+#   包内预编译 qca-wifi（qca-wifi-g7682368）的 wifili 消息 ABI 有版本代差**，
+#   osif_nss_wifi_soc_setup 拿 "nss register id -1"，紧跟
+#   `HTC Rx: insufficient length, got:20 expected=8712` 后 qca_ol 野指针 DMA 崩溃。
+#   NSS retail 固件（861416B）、256MB 内存档、DTS 均与 v17 一致，已逐项排除。
+#   故按第 27 节后备方案：ssdk/dp 继续内编，**仅 drv 换回与 qca-wifi 严格配套的
+#   v17.0 预编译 qca-nss-drv.ko**（随本包下发，不再走 +kmod-qca-nss-drv 包依赖，
+#   内编 drv 必须在 diffconfig-stage2 显式关闭，否则同路径文件冲突）。
+#   drv 依赖 dp 的 6 个 nss_dp_* 符号，现编 dp 的 exports/nss_dp_api_if.h 同名同原型齐全，
+#   且 v17 drv/dp 的 vermagic 一致，符号闭包成立。
 #   加载顺序仍由包内 S11qcawifi-config-cmd 的 boot_dependency() 按 ssdk->dp->drv
 #   执行，按 /lib/modules/5.4.213/ 下 .ko 的存在性依次 insmod —— 不依赖基线 feed
-#   包的 /etc/modules.d 条目。判据与复现见 docs/troubleshooting.md 第 27 节。
+#   包的 /etc/modules.d 条目。
 #   ecm/bridge-mgr/pppoe/vlan/macsec/mcs 等加速件非无线启动必需，本次不引入。
 #
 # 上游自述：Binary port of the proprietary QSDK WiFi stack, extracted from a
@@ -78,7 +83,8 @@ define Package/nwrt-wifi
   CATEGORY:=Network
   TITLE:=Proprietary QSDK WiFi stack (qca_ol/umac, hostapd, firmware)
   DEPENDS:=@TARGET_ipq60xx_ipq60xx_32 \
-	+kmod-cfg80211-linux +kmod-qca-nss-drv +libopenssl +libubus +libuci
+	+kmod-cfg80211-linux +kmod-qca-nss-dp +kmod-qca-ssdk-nohnat \
+	+libopenssl +libubus +libuci
 endef
 
 define Package/nwrt-wifi/description

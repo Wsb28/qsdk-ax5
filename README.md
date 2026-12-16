@@ -43,7 +43,7 @@
 
 - 默认基线就是产出红米 AX5 可运行固件（Nwrt / QSDK 12.2，`ipq60xx_32`）的那棵 QSDK 树。树内自带：
   AX5 设备树（`target/linux/ipq60xx/files/`）、AX5 镜像配方（`config@cp03-c1` + `-squashfs-factory.ubi`）、
-  NSS 内编源码（`qca/feeds/nss-host/qca-nss-{drv,dp}` 与 ssdk 的 `nohnat` 变体），以及 `nwrt-wifi` 预编译无线栈包。
+  NSS 内编源码（`qca/feeds/nss-host/qca-nss-{drv,dp}` 与 ssdk 的 `nohnat` 变体；当前只内编 dp/ssdk，drv 用承载包内 v17 配套预编译件，见 docs 第 29 节），以及 `nwrt-wifi` 预编译无线栈包。
 - **要点**：树内**自编**的 NSS 内核模块与 `nwrt-wifi` 预编译 qca-wifi **同源**（同一 QSDK 12.2 分支 / 同一内核
   5.4.213），wifili 数据面注册配套 —— 这是「能出无线」的前提。
 - 上一版把 `everything411/qsdk` 当首选，其内编 NSS 与 `nwrt-wifi` 预编译件**跨树混用**，真机恒定在
@@ -78,7 +78,7 @@
 
 1. **阶段 0 基线与环境**：拉基线、装依赖、先跑通一次参考机型的完整编译。
 2. **阶段 1 设备适配 + 过渡件**：补 DTS 与镜像配方，先出一个**关无线**、能启动能上网的精简件（保底与排障基线）。**✅ 已完成（2026-12-15）**，真机证据见 `docs/troubleshooting.md` 第二十节。
-3. **阶段 2 无线打通**：接入 **QSDK 专有无线栈**（预编译 `nwrt-wifi` 整包 + 内核树版 `kmod-cfg80211-linux`；NSS 内核三件套 `qca-ssdk` / `qca-nss-dp` / `qca-nss-drv` 改由**默认基线树内自编**提供，与预编译 qca-wifi 同源），目标是出现 `wlan0` / `wlan1` 且能扫描。**不走 ath11k**，理由见本节末。
+3. **阶段 2 无线打通**：接入 **QSDK 专有无线栈**（预编译 `nwrt-wifi` 整包 + 内核树版 `kmod-cfg80211-linux`；NSS 内核件为「`qca-ssdk` / `qca-nss-dp` 走默认基线树内自编，`qca-nss-drv` 随承载包用与 qca-wifi 严格配套的 v17.0 预编译件」——现编 drv 与预编译 qca-wifi 的 wifili ABI 不匹配，见 docs 第 29 节），目标是出现 `wlan0` / `wlan1` 且能扫描。**不走 ath11k**，理由见本节末。
 4. **阶段 3 性能与稳定性**：NSS 硬件加速、CPU 调频、24 小时稳定性。
 5. **阶段 4 内核 6.x**：换基到 `qualcommax/ipq60xx`，复用 DTS 与校准文件。
 
@@ -111,7 +111,7 @@ qsdk-ax5/
 ├── files/                    板级校准、无线固件、init 脚本（二进制不入库，见其中 README）
 ├── overlay/                  对基线的覆盖文件（DTS、镜像配方；阶段二另在此覆盖 nwrt-wifi 预编译无线栈包）
 ├── patches/                  对基线的补丁（按主题编号）
-└── scripts/                  拉基线、铺 overlay（含设备树与 SMEM 分区解析器登记、内核 NEW 符号自动落定）、构建、收产物
+└── scripts/                  拉基线、铺 overlay（含设备树与 SMEM 分区解析器登记、宿主 gcc 选项体检与适配、内核 NEW 符号自动落定）、构建、收产物
 ```
 
 ---
@@ -131,10 +131,14 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
 # 3. 铺入本仓 overlay（DTS / 镜像配方 / SMEM 分区解析器）
 #    收尾会自动做四件事：把 ipq6018-ax5.dtb 登记进内核树的 dts/Makefile；
 #    把 SMEM 分区解析器接进内核树 drivers/mtd/parsers 的 Kconfig 与 Makefile；
-#    清掉基线树里「当前宿主 gcc 不认识」的 -Wno-error= 选项（如 libjson-c 那个 GCC 14 专有项）；
+#    委托 scripts/check-host-gcc-cflags.sh 清掉基线树里「当前宿主 gcc 不认识」的 -Wno-error= 选项（如 libjson-c 那个 GCC 14 专有项）；
 #    给内核配置阶段插入「NEW 符号自动落定」，避免 QSDK 私有符号让 syncconfig 打地鼠。
 #    登记结果就地断言（dts 列表 / parsers Kconfig / parsers Makefile / 解析器源码），缺一处直接失败。
 ./scripts/apply-overlays.sh --tree ../qsdk
+
+# 3b.（可选）只体检不改文件：列出基线树里「当前宿主 gcc 不认识」的 -Wno-error= 选项。
+#      apply-overlays 收尾已自动清理，这一步用来提前看或单独核；退出码非 0 表示有隐患。
+./scripts/check-host-gcc-cflags.sh --tree ../qsdk
 
 # 4. 构建（阶段 1 先生成无无线过渡件）
 #    build.sh 会先把子目标落定为 32 位 ipq60xx_32（configs/seed-targets.config），
@@ -143,8 +147,9 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
 
 # 4b. 阶段 2：接入 QSDK 专有无线栈（预编译）
 #     与阶段 1 同一套目标 / rootfs / LuCI，另加 nwrt-wifi + kmod-cfg80211-linux，
-#     并选上基线内编的 kmod-qca-nss-{dp,ssdk-nohnat,drv}（与预编译 qca-wifi 同源）。
-#     承载包已不再自带这三颗 .ko，build.sh 阶段二硬校验要求三颗必须选上（见 docs 第 27 节）。
+#     选上基线内编的 kmod-qca-nss-{dp,ssdk-nohnat}，并关闭内编 kmod-qca-nss-drv
+#     （drv 改由承载包内 v17.0 配套预编译件提供，见 docs 第 29 节）。
+#     build.sh 阶段二硬校验：dp/ssdk 必须选上、drv 必须关闭内编、承载包必须带 v17 drv.ko。
 ./scripts/build.sh --tree ../qsdk --stage 2
 
 # 5. 收集产物
@@ -183,7 +188,7 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
 - 基线 QSDK 与各参考库的许可各自从其声明。
 - `overlay/package/network/services/nwrt-wifi/files/rootfs.tgz` 是 **Qualcomm 专有的 qca-wifi 无线栈二进制**
   （内核模块 + 用户态 + 固件），底盘取自 `xmb505/ax5-32bit-wrt`（`Redmi-AX5` 分支）的同名文件，
-  本仓在其上**移除了曾自带的 NSS 三件套**（`qca-ssdk/dp/drv` 三颗 `.ko` 与两个 init 实体，改由默认基线树内自编提供，避免与内编同名同路径撞 opkg），并参照上游 `AX5-NwrtKernel`
+  本仓当前的 NSS 件为「`qca-ssdk`/`qca-nss-dp` 走默认基线树内自编、`qca-nss-drv` 随包带 v17.0 配套预编译件」（ssdk/dp 不碰 wifili ABI、现编正常；现编 drv 与预编译 qca-wifi 的 wifili 消息 ABI 不匹配，详见 docs 第 29 节），并参照上游 `AX5-NwrtKernel`
   v17.0 rootfs 对齐了四处（预置 `lib/firmware/IPQ6018/caldata.bin`、采用其 `qcawificfg80211.sh`、
   `wireless` 加 `force_hostapd_attach`、`read_caldata_to_fs.sh` 恢复上游分支写法）。它**只在编译期落进本地 rootfs**，供个人机器移植使用；
   请勿再分发该文件或含它的固件。

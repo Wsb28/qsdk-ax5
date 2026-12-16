@@ -8,11 +8,13 @@
 # build_dir，既不套 target/linux/*/patches-*，也不复制 target/linux/*/files/。
 # 所以板级设备树必须铺到「内核树内」，即 overlay/qca/src/linux-5.4/arch/...
 #
-# 铺完还会调用 scripts/patch-vendor-tree.sh 登记内核树里「已存在文件」的两处
+# 铺完还会调用 scripts/patch-vendor-tree.sh 对内核树里「已存在文件」做几处定点登记与适配
 # （内核树里的文件没法用 overlay 加一行，只能定点插入）：
 #   1) arch/arm/boot/dts/Makefile 的 dtb 列表里加 ipq6018-ax5.dtb；
 #   2) drivers/mtd/parsers/{Kconfig,Makefile} 里接上本 overlay 铺入的 SMEM 分区解析器
-#      （CONFIG_MTD_QCOM_SMEM_PARTS）——只铺源文件而不登记这两处，等于没编进去。
+#      （CONFIG_MTD_QCOM_SMEM_PARTS）——只铺源文件而不登记这两处，等于没编进去；
+#   3) 导出 pcie-qcom.c 的 pcie_set_link_speed/width（供树外 ipq_cnss2.ko 解析符号）；
+#   4) 宿主 gcc 选项适配（委托 scripts/check-host-gcc-cflags.sh，清掉基线树里当前 gcc 不认识的 -Wno-error=）。
 #
 # 另外调用 scripts/patch-kernel-config-stage.sh，给内核配置阶段插入一步
 # 「NEW 符号自动落定（olddefconfig）」：QSDK 内核树含高通私有符号，目标内核的
@@ -126,10 +128,11 @@ if [ "$DRY_RUN" = "0" ]; then
 		# 期望值是本仓当前承载包本身（底盘来自上游 xmb505/ax5-32bit-wrt；并参照其“能出双频”的
 		# AX5-NwrtKernel v17.0 rootfs 做了四处对齐：预置有效 caldata.bin、采用其
 		# qcawificfg80211.sh（私有栈 phy 路径）、wireless 加 force_hostapd_attach、
-		# read_caldata_to_fs.sh 恢复上游分支写法。承载包已移除本仓曾追加的 NSS 三件套，改由树内自编提供，见 docs 第 27 节）。
+		# read_caldata_to_fs.sh 恢复上游分支写法。ssdk/dp 由树内自编；drv 因现编件与预编译
+		# qca-wifi 的 wifili ABI 不匹配，2026-12-17 起随本包带 v17.0 配套预编译件，见 docs 第 29 节）。
 		# 同一值在 .github/workflows/build.yml 也写了一份，改包后两处都要同步。
 		WIFI_TGZ="$TREE/package/network/services/nwrt-wifi/files/rootfs.tgz"
-		WIFI_TGZ_SHA256="d14c083dcc96daa2486d0169bf758775e0c6bb3aea141527fbd942ac855f8425"
+		WIFI_TGZ_SHA256="9d53806733e1b8cf7f8abd86cf8deb8330c136b5a549bc29b391985d3032e894"
 		_got_sha="$(sha256sum "$WIFI_TGZ" | awk '{print $1}')"
 		[ "$_got_sha" = "$WIFI_TGZ_SHA256" ] \
 			|| die "nwrt-wifi 的 rootfs.tgz 校验失败：期望 $WIFI_TGZ_SHA256，实际 $_got_sha"
@@ -138,6 +141,7 @@ if [ "$DRY_RUN" = "0" ]; then
 		_tar_list="$(tar -tzf "$WIFI_TGZ")" || die "rootfs.tgz 不是可用的 gzip tar"
 		for _want in ./lib/modules/5.4.213/qca_ol.ko ./lib/modules/5.4.213/qdf.ko \
 			./lib/modules/5.4.213/umac.ko ./lib/modules/5.4.213/wifi_3_0.ko \
+			./lib/modules/5.4.213/qca-nss-drv.ko \
 			./lib/firmware/IPQ6018/q6_fw.mdt ./lib/firmware/IPQ6018/caldata.bin \
 			./lib/firmware/qca-nss0.bin ./lib/firmware/qca-nss0-retail.bin \
 			./usr/sbin/cfg80211tool ./lib/wifi/qcawifi.sh; do

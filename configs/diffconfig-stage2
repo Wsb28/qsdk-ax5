@@ -42,13 +42,17 @@ CONFIG_PACKAGE_luci-proto-ppp=y
 CONFIG_PACKAGE_luci-theme-bootstrap=y
 CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
 
-# --- NSS 内核模块：走**默认基线内编**（换基线后与预编译 qca-wifi 同源）---
-# 2026-12-16 换基线到 xmb505/ax5-32bit-wrt @ Redmi-AX5 后，NSS 由树内自编
-# （qca/feeds/nss-host/qca-nss-drv 等源码）提供，与 nwrt-wifi 预编译 qca-wifi 出自
-# 同一套 QSDK 12.2 / 同一内核 5.4.213，wifili 数据面注册配套；承载包 nwrt-wifi 也已
-# **移除**自带的 qca-ssdk/dp/drv 三颗 .ko，两边不再撞 opkg 文件冲突。
-# 三颗必须选上（umac / qca_ol / wifi_3_0 的 depends 里都写着 qca-nss-drv）。
-# 根因与决策详见 docs/troubleshooting.md 第 27 节。
+# --- NSS 内核模块：ssdk / dp 走默认基线内编，drv 改由承载包提供 v17 配套预编译件 ---
+# 2026-12-17 真机（换基线后首版）确认：现编 ssdk / qca-nss-dp（EDMA）/ NSS core 0 全部
+# 正常，第 27 节的 b15_dma EDMA 崩溃已消失；但**现编 qca-nss-drv 与预编译 qca-wifi 的
+# wifili 消息 ABI 有版本代差**：osif_nss_wifi_soc_setup 打印 `nss register id -1`，
+# 紧跟 `HTC Rx: insufficient length, got:20 expected=8712`，qca_ol 拿野指针做 DMA 映射
+# 崩溃。NSS retail 固件字节数（861416）、256MB 内存档、DTS 均与 v17 一致，已排除。
+# 故按第 27 节后备方案：**drv 单独换成与 qca-wifi(g7682368) 严格配套的 v17 预编译件**，
+# 由 nwrt-wifi 承载包随 rootfs.tgz 下发（lib/modules/5.4.213/qca-nss-drv.ko）；
+# dp / ssdk 不参与 wifili 消息通道、且现编已验证正常，继续走内编。
+# drv 依赖 dp 的 6 个 nss_dp_* 符号，现编 dp 的 exports/nss_dp_api_if.h 同名同原型齐全。
+# 详见 docs/troubleshooting.md 第 29 节。
 CONFIG_PACKAGE_kmod-qca-nss-dp=y
 CONFIG_PACKAGE_kmod-qca-ssdk-nohnat=y
 
@@ -61,13 +65,12 @@ CONFIG_PACKAGE_nwrt-wifi=y
 #    定义处：package/kernel/linux/modules/wireless.mk（KernelPackage/cfg80211-linux）
 CONFIG_PACKAGE_kmod-cfg80211-linux=y
 
-# 3) NSS 内核三件套（ssdk -> dp -> drv，缺一不可）：umac / qca_ol / wifi_3_0 的
-#    depends 里都写着 qca-nss-drv。它们由**默认基线内编**提供
-#    （定义处：qca/feeds/nss-host/qca-nss-drv、qca/feeds/nss-host/qca-nss-dp、
-#     qca/feeds/nss-host/ssdk 的 nohnat 变体），与 nwrt-wifi 预编译 qca-wifi 同源。
-#    加载顺序仍由包内 S11qcawifi-config-cmd 的 boot_dependency() 按 ssdk->dp->drv
-#    执行，按 /lib/modules/5.4.213/ 下 .ko 的存在性依次 insmod。
-CONFIG_PACKAGE_kmod-qca-nss-drv=y
+# 3) NSS drv：**关闭内编**，改由 nwrt-wifi 承载包提供 v17 配套预编译 qca-nss-drv.ko。
+#    必须关内编，否则内编包也会把 qca-nss-drv.ko 装到同一目录，与承载包文件路径冲突。
+#    umac / qca_ol / wifi_3_0 的 depends 里的 qca-nss-drv 由包内那颗满足（vermagic 同为
+#    5.4.213 SMP preempt mod_unload ARMv7 p2v8）。加载顺序仍由包内
+#    S11qcawifi-config-cmd 的 boot_dependency() 按 ssdk->dp->drv 依文件存在性 insmod。
+# CONFIG_PACKAGE_kmod-qca-nss-drv is not set
 
 # --- 明确不开的路（避免与上面的内核树版 cfg80211 抢 CONFIG_CFG80211）---
 # backports 版无线栈：本路线不用

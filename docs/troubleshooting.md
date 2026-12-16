@@ -913,8 +913,8 @@ wifi_3_0.ko   -> qca_ol,qdf,qca-nss-drv,umac,cfg80211
 `wireless` 加 `force_hostapd_attach`、`read_caldata_to_fs.sh` 恢复上游分支写法，见第 24 节）。它被 Git 做换行转换、传输截断，或被人换成
 另一个包，都不该继续往下编——一路走到真机才看到 `invalid module format` 的代价太高。
 `scripts/apply-overlays.sh` 因此加了两道：先按 sha256 卡死
-（`d14c083dcc96daa2486d0169bf758775e0c6bb3aea141527fbd942ac855f8425`），
-再断言包内 `.ko` / 固件 / 用户态工具在位。该 sha256 在 `scripts/apply-overlays.sh` 与 `.github/workflows/build.yml` 各写一份，**改包后两处都要同步**，漏一处 CI 会直接在这一关卡死。（第 26 / 27 节两次改包后，常量已随之更新为当前值。）另加根 `.gitattributes` 把二进制扩展名标成 `binary`。
+（`9d53806733e1b8cf7f8abd86cf8deb8330c136b5a549bc29b391985d3032e894`），
+再断言包内 `.ko` / 固件 / 用户态工具在位。该 sha256 在 `scripts/apply-overlays.sh` 与 `.github/workflows/build.yml` 各写一份，**改包后两处都要同步**，漏一处 CI 会直接在这一关卡死。（第 26 / 27 / 29 节改包后，常量已随之更新为当前值。）另加根 `.gitattributes` 把二进制扩展名标成 `binary`。
 
 ### 21.6 配错了会怎么表现（便于对照日志）
 
@@ -1699,13 +1699,16 @@ make[2]: *** [package/Makefile:68: package/install] Error 255
 
 ### 28.3 修法：宿主 gcc 自适应，只删「当前 gcc 不认识」的选项
 
-- `scripts/patch-vendor-tree.sh` 新增任务 4 `adapt_host_cflags_for_runner_gcc`：
+- 探测与清理逻辑独立成脚本 `scripts/check-host-gcc-cflags.sh`（可脱离构建流水线单独运行做体检）：
   - 用宿主 gcc 逐个探测 `-Wno-error=<名字>` 是否被识别（`gcc -Wno-error=X -c probe.c`）；
   - **认识就原样保留**（例如将来 runner 升到 GCC 14），**不认识才删**；删完断言行数不变、
-    被删选项不再出现、文件里仍有 CFLAGS/CXXFLAGS 变量；沿用既有任务的「落盘前自检 + 失败即 die」。
+    被删选项不再出现、文件里仍有 CFLAGS/CXXFLAGS 变量；沿用「落盘前自检 + 失败即 die」。
+  - 默认只体检（列出隐患、退出码非 0）；加 `--fix` 才就地清除。
 - 候选范围 = 定点文件 `package/libs/libjson-c/Makefile` + `package/`、`include/`、`rules.mk` 下
-  含 `-Wno-error=` 的 `Makefile`/`*.mk`（跳过 `feeds/`、`build_dir/`），一次把同类隐患清干净。
-- 该任务由 `apply-overlays.sh` 收尾调用 `patch-vendor-tree.sh` 时自动执行，本地与云端同一条路径。
+  含 `-Wno-error=` 的 `Makefile`/`*.mk`（跳过 `feeds/`、`build_dir/`），一次把同类隐患扫全。
+- `scripts/patch-vendor-tree.sh` 的「任务 4」只做委托（正式运行传 `--fix`，dry-run 传 `--dry-run`）；
+  由 `apply-overlays.sh` 收尾调用 `patch-vendor-tree.sh` 时自动执行 —— 本地与云端共用同一份探测逻辑，
+  避免两处各自演化后对同一棵树给出不同判定。
 
 ### 28.4 换基线本身没问题（本轮 CI 已证实）
 
@@ -1722,3 +1725,104 @@ make[2]: *** [package/Makefile:68: package/install] Error 255
 - 若还有别的宿主包报同样的 `C compiler cannot create executables`，先看它是不是也写死了
   某个「当前 gcc 不认识」的 `-Wno-error=` 选项 —— 任务 4 已把 `package/`、`include/` 纳入扫描范围，
   正常情况下会被一并清掉。
+
+### 28.6 独立体检入口（本轮新增）
+
+- 新增 `scripts/check-host-gcc-cflags.sh`，可脱离构建流水线单独跑，**默认只体检、不动文件**：
+
+  ```
+  ./scripts/check-host-gcc-cflags.sh --tree ../qsdk       # 列出隐患；退出码 1 表示有不兼容选项
+  ./scripts/check-host-gcc-cflags.sh --tree ../qsdk --fix # 体检并就地清除
+  ```
+
+- 退出码：`0` 全部相容（或 `--fix` 后已相容）、`1` 体检发现隐患、`2` 参数/环境错误；
+  适合放进 CI 的「构建前体检」步骤，在拉起全量编译前就暴露同类隐患（不必等构建跑到宿主包才崩）。
+- 本地实测（宿主 gcc 11.4）：`-Wno-error=calloc-transposed-args` 判「致命」、
+  `-Wno-error=implicit-fallthrough` 判「保留」；`--fix` 后仅移除前者、行数不变、复检退出 0、二次运行幂等。
+  委托链路也实测：`patch-vendor-tree.sh --tree <假树>` 正式运行自动清除、`--dry-run` 只报告不落盘。
+
+
+## 29. 阶段二·第十二轮：换基线后真机首启，崩点后移到 wifili 注册 —— drv 单独换回 v17 配套预编译件（2026-12-17）
+
+### 29.1 现象：第二十七节的 EDMA 崩溃已消失，崩点精确后移
+
+- 刷入第 28 节修完 libjson-c 后首次全量构建出的固件（FIT 内核 `Linux-5.4.213`、ARM 32 位、
+  `config@cp03-c1`、`ipq6018-ax5` dtb，构建串 `r0-fa6134e5c`），串口两次启动现象一致：
+- 换基线目标达成 —— 这一段全部正常：
+  `qca-ssdk module init succeeded` → `EDMA ver 1 hw init / HW Reset completed` →
+  `NSS Data Plane driver` → `fw ... 861416 bytes copied ... nss_id : 0` →
+  `nss core 0 booted successfully`。**第 27 节那个 `qca_nss_dp` 里的 `b15_dma`/EDMA DMA 崩溃不再出现。**
+- 随后 Q6 与板数据全部就绪：`Subsystem 12 restart`、`Pil access control booting Q6`、
+  CNSS `Subsystem Down/Up`、`bdwlan.bin/board.bin/QCN9000HW.1.0(CNSS2).ini`、
+  `caldata ... valid, skip cal extract`、`WLAN firmware regdb.bin download successful`。
+- 真正断点（两次完全相同）：
+  - `osif_nss_register_module: NSS wifi ops registered` 成功；
+  - `osif_nss_wifi_soc_setup` →
+    `nss-wifili:#1 register interface:25 type:0 MAC [..] radioId 0 soc 25` →
+    **`nss register id -1 nss config 3 Target Type 19`**；
+  - 紧跟 `HTC Rx: insufficient length, got:20 expected=8712, HTC_flags:0x0`；
+  - 第一次：`Unable to handle kernel paging request at virtual address 8810c020`，
+    PC=`dma_cache_maint_page`，调用链 `arm_dma_map_page → [qdf] → [qca_ol](ol_ath_attach) → wifi_3_0 init`；
+  - 第二次（Q6 SSR 重启后再 attach）：qca_ol 里 `undefined instruction ... PC=_1602+0x368`，
+    经 cnss2 `rproc_boot` notifier 再次进入同一路径，`Kernel panic - not syncing: Fatal exception`。
+
+### 29.2 已逐项排除（不是这些原因）
+
+- **NSS 固件 profile / 版本**：实测加载的 retail 固件 **861416 字节**，与 v17.0 rootfs 内
+  `lib/firmware/qca-nss0-retail.bin` 字节数、sha 完全一致；hotplug 也是「有 enterprise 用 enterprise、
+  否则 retail」，v17 同样落到 retail。固件不是变量。
+- **内存档**：v17 release `.config` 与本仓都是 `CONFIG_KERNEL_IPQ_MEM_PROFILE=256`，
+  nss-drv 同样按 LOW 档编（`NSS_MEM_PROFILE_LOW`）；DTS 的 256MB Q6/BDF/caldata 布局已生效。
+- **DTS / 板数据 / caldata / regdb**：第 24 节的预置 caldata 通过校验、Q6 固件与 regdb 下载成功，
+  `qcom,board_id`/内存区无报错。
+- **符号闭包**：现编 drv 这次没有任何 `Unknown symbol`、能正常加载，NSS core 0 boot 成功 ——
+  说明 dp/ssdk↔drv 的内核符号都解析得到，问题不在「能不能 insmod」。
+
+### 29.3 根因：现编 qca-nss-drv 与预编译 qca-wifi 的 wifili 消息 ABI 有版本代差
+
+- 现编 NSS 走基线树 `qca/src/qca-nss-drv`（feed 用 `local-development.mk` 取树内源），该树内 nss-drv
+  的提交停在 **2024-01**；而承载包里的 qca-wifi 是 `qca-wifi-g7682368-dirty-lowmem-profile`，
+  按 **2023-01 配套**的 NSS 接口编译。
+- `osif_nss_wifi_soc_setup` 向 NSS 注册 wifili soc 动态接口时，两边对**同一条 wifili 消息的结构长度/
+  编号约定不一致**：NSS 侧回的包 `got:20`，qca-wifi 侧按自己的头文件 `expected=8712`，于是注册被拒、
+  动态接口号返回 **-1**（`nss_dynamic_interface_alloc_node` 对 ALLOC_NODE 收 NACK 即返回 -1）。
+- qca-wifi 没有对「注册失败」做硬返回，仍继续 `ol_ath_attach`，在 NSS context 无效的情况下下发缓冲、
+  做 `dma_map_page`，把野地址交给 `dma_cache_maint_page` 而崩。
+- 关键判据：`dp`/`ssdk` 走的是 EDMA 硬件/交换寄存器通道，**不经过 wifili 消息 ABI**，所以它们现编
+  完全正常；只有 **drv 这一颗**处在 qca-wifi↔NSS 的 wifili 消息边界上。这与第二十七节「跨树数据结构
+  约定不一致」是同类问题，但位置从 EDMA ring 收敛到了 wifili 消息。
+
+### 29.4 改法：ssdk/dp 继续内编，仅 drv 换回与 qca-wifi 严格配套的 v17.0 预编译件
+
+- 沿用第 27.4 节写下的首选后备：把 `qca-nss-drv.ko` 单独换成 v17.0 rootfs 内那颗
+  （sha256 `636c9d7b…`，330616 字节，vermagic `5.4.213 SMP preempt mod_unload ARMv7 p2v8`），
+  随 `nwrt-wifi` 的 `rootfs.tgz` 下发到 `lib/modules/5.4.213/qca-nss-drv.ko`；`dp`/`ssdk` 保留树内自编。
+- **符号闭包已逐字核对成立**：v17 drv 的 `depends=qca-nss-dp,qca-ssdk`，未定义符号里对 dp 的依赖恰为
+  6 个 `nss_dp_*`（receive/is_in_open_state/override/start/restore/get_netdev_by_nss_if_num）；
+  基线树现编 dp 的 `qca/src/qca-nss-dp/exports/nss_dp_api_if.h` 里这 6 个**同名、同原型齐全且导出**，
+  v17 dp 的 `__ksymtab_strings` 也确实导出这 6 个；ssdk 无依赖。vermagic 一致，可直接混挂。
+- 配套工程改动（避免文件冲突 / 缺依赖）：
+  - `configs/diffconfig-stage2`：`CONFIG_PACKAGE_kmod-qca-nss-drv` 改为
+    `# ... is not set`（**关内编**，否则内编包也写 `qca-nss-drv.ko` 同路径，opkg check_data_file_clashes）；
+    `kmod-qca-nss-dp=y`、`kmod-qca-ssdk-nohnat=y` 保留。
+  - `nwrt-wifi/Makefile` 的 `DEPENDS` 去掉 `+kmod-qca-nss-drv`，改为
+    `+kmod-qca-nss-dp +kmod-qca-ssdk-nohnat`（drv 现在由本包自带，不走包依赖）。
+  - `rootfs.tgz` 在原 339 个成员基础上**只新增** `lib/modules/5.4.213/qca-nss-drv.ko`，
+    其余成员逐字节 sha 比对零差异；新包 340 成员，sha256 `9d53806733e1b8cf7f8abd86cf8deb8330c136b5a549bc29b391985d3032e894`。
+  - 两处功能门禁（`scripts/apply-overlays.sh`、`.github/workflows/build.yml`）的期望 sha 同步为新值，
+    并把 `qca-nss-drv.ko` 加入包内必含断言；`scripts/build.sh` 阶段二硬校验反转为
+    「dp/ssdk 必须选上、drv 必须关闭内编、且承载包内必须带 v17 drv.ko」。
+- 加载顺序不变：包内 `S11qcawifi-config-cmd` 的 `boot_dependency()` 仍按
+  `/lib/modules/*/qca-ssdk.ko → qca-nss-dp.ko → qca-nss-drv.ko` 的文件存在性依次 `insmod`，
+  现编 ssdk/dp 与包内 drv 由此按同一顺序挂到同一内核。
+
+### 29.5 待验（重编刷机后串口核对）
+
+- `osif_nss_wifi_soc_setup` 的 `nss register id` 是 **>=0 的动态接口号**（不再是 -1），
+  无 `HTC Rx: insufficient length ... expected=8712`，无 `dma_cache_maint_page`/`undefined instruction` Oops。
+- 模块链：现编 `qca_ssdk` → 现编 `qca_nss_dp`（EDMA 正常）→ **包内 v17 `qca_nss_drv`** 依次加载，
+  `depends` 解析无 `Unknown symbol`。
+- 随后按 24.3 的私有栈 phy 路径出现 `ath0`/`ath1`（`wlan0`/`wlan1`），LuCI 能扫描。
+- 后备的后备：若包内 v17 drv 与现编 dp 在运行期仍有数据结构层面的不匹配（注册成功但收发异常），
+  再把 `dp`（必要时连同 `ssdk`）也换回包内 v17 配套预编译件（本地 `_nssfix/trio` 三颗 sha 与
+  v17 rootfs 一致，可整组回填）；那将回到第 26 节「承载包自带三件套 + 关内编」的形态。

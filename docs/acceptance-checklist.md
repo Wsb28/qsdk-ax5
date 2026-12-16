@@ -9,6 +9,7 @@
 - [ ] 内核树 `arch/arm/boot/dts/Makefile` 的 `dtb-$(CONFIG_ARCH_QCOM)` 列表里已登记 `ipq6018-ax5.dtb`（由 `patch-vendor-tree.sh` 完成）
 - [ ] `scripts/verify-kernel-config.sh --tree <源码树>` 通过：内核 `.config` 含 `CONFIG_ARCH_MULTIPLATFORM=y`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON`
 - [ ] 同一次校验里「内核符号落定检查（NEW）」为 `[OK]`（一个 NEW 都没有）；若有列出，按清单补进 `ipq60xx_32/config-default` 后重跑
+- [ ] `scripts/check-host-gcc-cflags.sh --tree <源码树>` 退出码 0（无「当前宿主 gcc 不认识」的 `-Wno-error=` 选项）；有列出时先 `--fix` 清理再构建
 - [ ] `feeds update -a && feeds install -a` 无报错
 - [ ] 先成功编出一次**参考机型**（未改动的基线目标）的镜像，确认工具链正常
 - [ ] 构建机资源：磁盘 ≥ 60GB、内存 ≥ 8GB、`nproc` ≥ 4
@@ -29,8 +30,8 @@
 - [ ] `nwrt-wifi` 整包校验通过（`apply-overlays.sh` 的 sha256 + 内容抽样断言不报错）
 - [ ] 无线模块能加载：`dmesg | grep -iE 'qca_ol|umac|wifi_3_0'` 里没有 `invalid module format`、没有 `Unknown symbol`
       （这几颗的 vermagic 与依赖已在编译前核过，见 `troubleshooting.md` 第二十一节；这里验的是运行期）
-- [ ] NSS 三件套由**树内自编**提供：`.config` 里 `kmod-qca-nss-drv`/`kmod-qca-nss-dp`/`kmod-qca-ssdk-nohnat` 均 `=y`（承载包已不再自带这三颗 `.ko`）
-- [ ] `osif_nss_wifi_soc_setup` 不再报 `nss register id -1`（换基线到同源树后应消失，见 `troubleshooting.md` 第 27 节）
+- [ ] NSS 提供者形态：`.config` 里 `kmod-qca-nss-dp` / `kmod-qca-ssdk-nohnat` 均 `=y`（树内自编），`# CONFIG_PACKAGE_kmod-qca-nss-drv is not set`（关闭内编）；`nwrt-wifi` 承载包内必须含 `lib/modules/<ver>/qca-nss-drv.ko`（v17.0 配套预编译件），且不含 dp/ssdk
+- [ ] `osif_nss_wifi_soc_setup` 不再报 `nss register id -1`，无 `HTC Rx: insufficient length ... expected=8712`（换同源树后 EDMA 崩溃已消，wifili ABI 靠 drv 回退 v17 配套件解决，见 `troubleshooting.md` 第 27、29 节）
 - [ ] `/lib/firmware/IPQ6018/` 下 `q6_fw.mdt` / `m3_fw.mdt` / `bdwlan.bin` 在位（包内自带，不依赖 UBI 上的 wifi_fw 卷）
 - [ ] `wlan0`（2.4G）与 `wlan1`（5G）都出现（`iw dev`）
 - [ ] 能扫描到周边 AP（`iw dev wlan0 scan | grep SSID`）
