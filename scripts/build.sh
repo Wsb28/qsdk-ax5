@@ -203,6 +203,25 @@ else
 	die "目标错误：CONFIG_TARGET_SUBTARGET=\"${SUBTARGET:-<空>}\"，应为 ipq60xx_32；QSDK 空 defconfig 默认会选 64 位 generic，请确认 configs/seed-targets.config 已生效"
 fi
 
+# 6) 硬校验：阶段二的 NSS 提供者唯一性。
+#    承载包 nwrt-wifi 自带 v17.0 的预编译 qca-ssdk.ko / qca-nss-dp.ko / qca-nss-drv.ko，
+#    基线内编的同名三包若也选上，两边写同一批文件，会在 package/install 阶段被
+#    opkg check_data_file_clashes 拒绝（nwrt-wifi 装不上），而那时前面几十分钟编译
+#    已经白跑。这里在 defconfig 收敛之后再核一遍：只要有一颗被 select 回来就立刻失败。
+case "$(basename "${CONFIG_FILE:-}")" in
+	diffconfig-stage2)
+		if ! grep -q '^CONFIG_PACKAGE_nwrt-wifi=y' .config; then
+			die "阶段二必须选 CONFIG_PACKAGE_nwrt-wifi=y（无线栈承载包），请检查 configs/diffconfig-stage2"
+		fi
+		for _sym in PACKAGE_kmod-qca-nss-dp PACKAGE_kmod-qca-ssdk-nohnat PACKAGE_kmod-qca-nss-drv; do
+			if grep -q "^CONFIG_${_sym}=y" .config; then
+				die "阶段二禁止选 ${_sym}：nwrt-wifi 承载包已自带同名同路径的预编译模块，两边都装会撞 opkg check_data_file_clashes（nwrt-wifi 直接装不上）；请确认 configs/diffconfig-stage2 里对应的 '# CONFIG_${_sym} is not set' 生效"
+			fi
+		done
+		log "阶段二 NSS 提供者唯一性校验通过：ssdk / dp / drv 三颗均不由基线 feed 包提供"
+		;;
+esac
+
 log "step 4/4: 编译（jobs=$JOBS）"
 if [ "$DO_DOWNLOAD" = "1" ]; then
 	log "先下载源码包：make download"

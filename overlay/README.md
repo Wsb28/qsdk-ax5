@@ -121,8 +121,11 @@ monitor.ko    -> qca_ol,wifi_3_0,qdf,umac
 ipq_cnss2.ko / mem_manager.ko -> 无外部依赖
 ```
 
-所以 `configs/diffconfig-stage2` 里的 `+kmod-cfg80211-linux` 与 `+kmod-qca-nss-drv` 是硬需求，
-少任意一个，`qca_ol` / `umac` / `wifi_3_0` 都加载不进去。
+所以 `+kmod-cfg80211-linux` 是硬需求，少它 `qdf` 都起不来。`qca-nss-drv` 同样是硬需求，
+但它**不由基线的 `kmod-qca-nss-drv` 提供**：承载包自带 v17.0 的 `qca-ssdk.ko` /
+`qca-nss-dp.ko` / `qca-nss-drv.ko` 三件套（配套件，drv 的 9 个外部符号恰好由同一套
+dp/ssdk 提供），故阶段二显式关掉基线那三颗同名包 —— 两处都装会在 opkg 的
+`check_data_file_clashes` 处失败，详见 `docs/troubleshooting.md` 第 26 节。
 
 其中 `cfg80211.ko` **不在包里**，由 `package/kernel/linux/modules/wireless.mk` 的
 `KernelPackage/cfg80211-linux`（即 `kmod-cfg80211-linux`）从内核树 `net/wireless/` 现编 ——

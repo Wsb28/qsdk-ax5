@@ -1524,3 +1524,87 @@ bdwlan.b08 / OVERLAP 全部消除）：cnss2 完成 Q6 上电、QMI WLFW connect
   vermagic 同为 `5.4.213 SMP preempt mod_unload ARMv7 p2v8`，含全套 wifi3.0 导出）。
   届时可评估改用 v17 的预编译 NSS 模块（需把内建改为模块化并核对符号闭包），
   属下一步，不在本轮最小改动内。
+
+
+---
+
+## 26. 阶段二·第九轮：NSS 内核三件套改由承载包提供（真机 id -1 的收尾 + CI 撞 opkg 文件冲突）（2026-12-16）
+
+第 25 轮把 NSS 固件从 12.1 换到 12.2 之后，真机串口**崩溃点一字未变**：NSS 核本身完全正常
+（`nss core 0 booted successfully`，`fw of size 861416` 即 12.2），QMI WLFW / regdb / bdwlan 全过，
+但 `osif_nss_wifi_soc_setup` 仍拿 `nss register id -1 nss config 3 Target Type 19`，
+紧接着 `b15_dma_inv_range` Oops（`Modules linked in: ... qca_nss_drv qca_nss_dp cfg80211 qca_ssdk ipq_cnss2`）。
+既然换固件不动症状，固件版本就不是根因；剩下的一环是**内核侧的 NSS 驱动**——
+基线内编的 `qca_nss_drv` 与包内预编译 qca-wifi（NWRT QSDK 12.2）的 wifili 数据面接口不配套。
+
+### 26.1 修法（本轮第一步）：承载包改用 v17.0 的整套预编译三件套
+
+- 从同源同构的 AX5-NwrtKernel v17.0 rootfs 原样取 `qca-ssdk.ko` / `qca-nss-dp.ko` /
+  `qca-nss-drv.ko`，放进 `overlay/package/network/services/nwrt-wifi/files/rootfs.tgz`
+  的 `lib/modules/5.4.213/`（vermagic 与自建内核、包内 wifi 模块逐字一致：
+  `5.4.213 SMP preempt mod_unload ARMv7 p2v8`）；并补上 `etc/init.d/qca-ssdk`、
+  `etc/init.d/qca-nss-drv` 两个**实体脚本**（原先包内 `etc/rc.d/S16qca-ssdk`、
+  `S70qca-nss-drv` 是指向不存在的实体的悬空软链）。
+- 加载链自足、不依赖基线 feed 包：包内 `etc/init.d/qcawifi-config-cmd` 的
+  `boot_dependency()` 按 `ssdk -> dp -> drv` 顺序 `insmod`，每步都有
+  `[ -f /lib/modules/*/xxx.ko ]` 存在判断。
+- **符号闭包（逐名核对，不是抽样）**：`qca-nss-drv.ko` 共 157 个未定义符号，其中 9 个由
+  **同一套** dp/ssdk 提供 —— `nss_dp_get_netdev_by_nss_if_num`、`nss_dp_is_in_open_state`、
+  `nss_dp_override_data_plane`、`nss_dp_receive`、`nss_dp_restore_data_plane`、
+  `nss_dp_start_data_plane`、`nss_phy_tstamp_rx_buf`（以上 dp）与 `ppe_vsi_alloc`、
+  `ppe_vsi_free`（以上 ssdk）；其余 148 个全部由内核导出。三颗是**配套件**，
+  必须成套装，不能与基线内编的那三颗混用。
+- `qca_ol` / `umac` / `wifi_3_0` 的 `nss_*` 未定义引用在 drv 导出集合中缺失 0 个
+  （`nss_register_wifili_if` / `nss_wifili_thread_scheme_alloc` 等 wifi3.0 全套都在）。
+- ecm / bridge-mgr / pppoe / vlan / macsec / mcs 等加速件非无线启动必需，本轮不引入。
+
+### 26.2 第一步留下的坑：三件套与基线 feed 包**同名同路径**，CI 在最后一个包炸
+
+第一步只往包里加文件、没动配置，CI 一路编到 `package/install` 才失败：
+
+```
+Collected errors:
+ * check_data_file_clashes: Package nwrt-wifi wants to install file .../etc/init.d/qca-nss-drv
+        But that file is already provided by package  * kmod-qca-nss-drv
+ * ... /etc/init.d/qca-ssdk                  provided by  * kmod-qca-ssdk-nohnat
+ * ... /lib/modules/5.4.213/qca-nss-dp.ko    provided by  * kmod-qca-nss-dp
+ * ... /lib/modules/5.4.213/qca-nss-drv.ko   provided by  * kmod-qca-nss-drv
+ * ... /lib/modules/5.4.213/qca-ssdk.ko      provided by  * kmod-qca-ssdk-nohnat
+ * opkg_install_cmd: Cannot install package nwrt-wifi.
+make[2]: *** [package/Makefile:68: package/install] Error 255
+```
+
+- 根因：本基线（`everything411/qsdk @ 5de7531`）自带内编的 `kmod-qca-nss-drv` /
+  `kmod-qca-nss-dp` / `kmod-qca-ssdk-nohnat` 三包，而 `diffconfig-stage2` 从第 2 轮起
+  一直选着它们（含"有线最小集"里的 dp / ssdk）。两个提供者写同一批文件，
+  opkg 的 `check_data_file_clashes` 直接拒绝安装 `nwrt-wifi`。
+- 代价特征：**失败在最末尾**（`package/install`），前面几十分钟编译全白跑；
+  且报错与内核 / DTS 无关，容易误判成配置写错。
+
+### 26.3 定案：一份文件只能有一个提供者 —— 阶段二关掉基线那三包
+
+- `configs/diffconfig-stage2`：把"有线最小集"里的 `CONFIG_PACKAGE_kmod-qca-nss-dp=y`、
+  `CONFIG_PACKAGE_kmod-qca-ssdk-nohnat=y` 与阶段二那项 `CONFIG_PACKAGE_kmod-qca-nss-drv=y`
+  一并改成 `# ... is not set`；ssdk / dp / drv 三颗改由 `nwrt-wifi` 承载包唯一提供。
+- `overlay/package/network/services/nwrt-wifi/Makefile`：`DEPENDS` 去掉 `+kmod-qca-nss-drv`
+  （本包自带，留着反而因该符号未选而告警）。
+- 阶段一不受影响：`diffconfig-stage1` 没有 `nwrt-wifi`，仍用基线内编的
+  `kmod-qca-nss-dp` / `kmod-qca-ssdk-nohnat` 走纯有线。
+- 新增硬校验（`scripts/build.sh`，紧跟子目标校验之后）：阶段二在 `defconfig` 收敛**之后**
+  再核一遍 —— 先确认 `CONFIG_PACKAGE_nwrt-wifi=y`，再逐颗确认那三包没被 select 回来，
+  命中即立刻失败。把"撞车"从末尾 40 分钟的 `package/install` 提前到配置阶段，
+  不依赖 `defconfig` 的默认值行为。
+- 承载包本体与两处门禁（`scripts/apply-overlays.sh`、`.github/workflows/build.yml`）的
+  sha256 常量、成员抽样**均不变**：本轮没有再改包内容。
+
+### 26.4 验证与待验
+
+- 本地：`bash -n` 通过（`build.sh` / `apply-overlays.sh`）；`diffconfig-stage2` 的
+  `# ... is not set` 行经 `build.sh` 自带 `merge_config_fragment` 的 keyof 语义核对，
+  确认会以否定形态合并进 `.config`；workflow YAML 解析通过；模拟 CI 门禁全命中。
+- 真机待验（重编刷机）：`osif_nss_wifi_soc_setup` 的 `nss register id` 不再是 -1、
+  无 `b15_dma_inv_range` Oops，qca-wifi 完成 attach，随后按 24.3 的私有栈 phy 路径
+  出现 ath0 / ath1（wlan0 / wlan1），可在 LuCI 扫描。
+- 若三颗预编译件与自建内核仍有隔阂（insmod 报 `invalid module format` 或
+  `Unknown symbol`），下一手是只把 `qca-nss-drv.ko` 换成 v17 那颗、`dp` / `ssdk`
+  仍留基线内编 —— 前提是先核实基线 dp/ssdk 确实导出 26.1 那 7 个 dp/ssdk 符号。

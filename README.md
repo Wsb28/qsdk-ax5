@@ -71,7 +71,7 @@
 
 1. **阶段 0 基线与环境**：拉基线、装依赖、先跑通一次参考机型的完整编译。
 2. **阶段 1 设备适配 + 过渡件**：补 DTS 与镜像配方，先出一个**关无线**、能启动能上网的精简件（保底与排障基线）。**✅ 已完成（2026-12-15）**，真机证据见 `docs/troubleshooting.md` 第二十节。
-3. **阶段 2 无线打通**：接入 **QSDK 专有无线栈**（预编译 `nwrt-wifi` 整包 + 内核树版 `kmod-cfg80211-linux` + NSS 核心 `kmod-qca-nss-drv`），目标是出现 `wlan0` / `wlan1` 且能扫描。**不走 ath11k**，理由见本节末。
+3. **阶段 2 无线打通**：接入 **QSDK 专有无线栈**（预编译 `nwrt-wifi` 整包 + 内核树版 `kmod-cfg80211-linux`；NSS 内核三件套 `qca-ssdk` / `qca-nss-dp` / `qca-nss-drv` 由承载包自带，阶段二**显式关掉**基线内编的同名三颗），目标是出现 `wlan0` / `wlan1` 且能扫描。**不走 ath11k**，理由见本节末。
 4. **阶段 3 性能与稳定性**：NSS 硬件加速、CPU 调频、24 小时稳定性。
 5. **阶段 4 内核 6.x**：换基到 `qualcommax/ipq60xx`，复用 DTS 与校准文件。
 
@@ -134,7 +134,9 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
 ./scripts/build.sh --tree ../qsdk --stage 1
 
 # 4b. 阶段 2：接入 QSDK 专有无线栈（预编译）
-#     与阶段 1 同一套目标 / rootfs / LuCI，另加 nwrt-wifi + kmod-cfg80211-linux + kmod-qca-nss-drv。
+#     与阶段 1 同一套目标 / rootfs / LuCI，另加 nwrt-wifi + kmod-cfg80211-linux。
+#     注意：stage2 会显式关掉基线的 kmod-qca-nss-{dp,ssdk-nohnat,drv} —— 承载包自带
+#     同名的 v17.0 预编译三件套，两边都选会在 opkg 文件冲突处直接失败（见 docs 第 26 节）。
 ./scripts/build.sh --tree ../qsdk --stage 2
 
 # 5. 收集产物
