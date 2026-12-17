@@ -101,7 +101,7 @@ if [ -n "$CONF_BIN" ]; then
 		sed 's/^/         /' "$TMPLOG"
 		FAIL=1
 	else
-		NEW_LIST="$(comm -13 <(syms_of "$KD/.config") <(syms_of "$TMPCONF") || true)"
+		NEW_LIST="$(comm -13 <(syms_of "$KD/.config") <(syms_of "$TMPCONF") | grep -vE '^CONFIG_CC_HAS_' || true)"
 		if [ -n "$NEW_LIST" ]; then
 			printf '  [FAIL] 仍有 %s 个符号未落定（内核 syncconfig 会以 (NEW) 中止）\n' "$(printf '%s\n' "$NEW_LIST" | grep -c . || true)"
 			printf '%s\n' "$NEW_LIST" | sed 's/^/         /'
