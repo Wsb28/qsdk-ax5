@@ -88,20 +88,30 @@ syms_of() {
 echo "== 内核符号落定检查（NEW） =="
 if [ -n "$CONF_BIN" ]; then
 	TMPCONF="$(mktemp)"
+	TMPLOG="$(mktemp)"
 	cp -f "$KD/.config" "$TMPCONF"
-	( cd "$KD" && KCONFIG_CONFIG="$TMPCONF" ARCH="${KERNEL_ARCH:-arm}" "$CONF_BIN" --olddefconfig Kconfig ) >/dev/null 2>&1 || true
-	NEW_LIST="$(comm -13 <(syms_of "$KD/.config") <(syms_of "$TMPCONF") || true)"
-	rm -f "$TMPCONF"
-	if [ -n "$NEW_LIST" ]; then
-		printf '  [FAIL] 仍有 %s 个符号未落定（内核 syncconfig 会以 (NEW) 中止）\n' "$(printf '%s\n' "$NEW_LIST" | grep -c . || true)"
-		printf '%s\n' "$NEW_LIST" | sed 's/^/         /'
-		printf '         处理：确认 scripts/patch-kernel-config-stage.sh 已注入，或把上面符号补进 config-default\n'
+	# 必须经【内核自己的 make】跑——Kconfig 的 `source "arch/$SRCARCH/Kconfig"` 与
+	# `$(srctree)/scripts/gcc-version.sh` 取的是环境变量，而 srctree/SRCARCH 只有内核顶层
+	# Makefile 会计算并 export；直连 conf（旧写法）会立即 `arch//Kconfig` 自包含非 0，
+	# 再被 `|| true` 吞掉 → 临时 .config 原封不动 → 差集为空 → **假报 "无 NEW"**（第 36 节）。
+	SETTLE_OK=1
+	if ! ( cd "$KD" && export MAKEFLAGS= ; make -s ARCH="${KERNEL_ARCH:-arm}" KCONFIG_CONFIG="$TMPCONF" olddefconfig ) >/dev/null 2>"$TMPLOG"; then
+		SETTLE_OK=0
+		printf '  [FAIL] 内核 olddefconfig 未能完成（无法用内核自己的 make 落定），本次 NEW 检查不可信：\n'
+		sed 's/^/         /' "$TMPLOG"
 		FAIL=1
 	else
-		printf '  [OK]   内核符号已全部落定（无 NEW）\n'
+		NEW_LIST="$(comm -13 <(syms_of "$KD/.config") <(syms_of "$TMPCONF") || true)"
+		if [ -n "$NEW_LIST" ]; then
+			printf '  [FAIL] 仍有 %s 个符号未落定（内核 syncconfig 会以 (NEW) 中止）\n' "$(printf '%s\n' "$NEW_LIST" | grep -c . || true)"
+			printf '%s\n' "$NEW_LIST" | sed 's/^/         /'
+			printf '         处理：确认 scripts/patch-kernel-config-stage.sh 已注入，或把上面符号补进 config-default\n'
+			FAIL=1
+		else
+			printf '  [OK]   内核符号已全部落定（无 NEW）\n'
+		fi
 	fi
-else
-	printf '  [skip] 未找到 scripts/kconfig/conf，跳过 NEW 检查\n'
+	rm -f "$TMPCONF" "$TMPLOG"
 fi
 
 echo "== 内核配置阶段注入（NEW 符号自动落定） =="
@@ -197,6 +207,13 @@ echo "== 编译态校验：autoconf.h（zImage/modules 真正消费的最终配�
 # NSS 拷完固件 dma_map_page 访问尾区页 panic。force-kernel-memory-config.sh 在配置阶段
 # 已强制钉死；这里再对编译产物 autoconf.h 复核，确保“门禁看的”和“编进去的”一致。
 AH="$KD/include/generated/autoconf.h"
+# 排查提示：本项读的是「编译真正消费的」文件，必须由内核配置/编译阶段的 syncconfig 重写过
+# 才代表本次改动。若内核配置阶段夭折（缺 $KD/.configured 或 include/config/auto.conf），
+# 这里可能仍是上一次留下的旧产物（如工具链内核头那一步写进同一棵内核树的），
+# 此时下面的 [FAIL] 是「配置阶段没跑完」的症状，而不是取值为错。见第 36 节。
+if [ ! -f "$KD/.configured" ] || [ ! -f "$KD/include/config/auto.conf" ]; then
+	printf '  [note] 内核配置阶段未完成（缺 .configured 或 include/config/auto.conf）：autoconf.h 可能仍是旧产物，下面几条判据仅供参考\n'
+fi
 if [ -f "$AH" ]; then
 	ah_on() {
 		if grep -qxE "#define CONFIG_$1 1" "$AH"; then
@@ -214,7 +231,7 @@ if [ -f "$AH" ]; then
 			printf '  [OK]   autoconf.h: CONFIG_%s 未定义（编译态已关）\n' "$1"
 		fi
 	}
-	ah_on HIGHMEM        "NSS 尾区页需要高内存+弹跳；详见 docs/troubleshooting.md 第 32/34/35 节"
+	ah_on HIGHMEM        "NSS 尾区页需要高内存+弹跳；详见 docs/troubleshooting.md 第 32/34/35/36 节"
 	ah_on BOUNCE         "HIGHMEM 的 DMA 回弹配套"
 	ah_on ARM_MODULE_PLTS "模块远跳转 PLT"
 	ah_off VMSPLIT_3G    "choice 必须唯一落在 VMSPLIT_2G"

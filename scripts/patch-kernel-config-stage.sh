@@ -22,8 +22,15 @@
 #           回车=n，而 arch/arm/Kconfig 里 HIGHMEM 没有 default（默认即 n），会被打回 n，
 #           最终编出 0K highmem 内核（2026-12-17 真机实证，见 docs/troubleshooting.md 第 35 节）。
 #     2) bash $(SCRIPT_DIR)/force-kernel-memory-config.sh ...
-#        —— 32 位 ipq60xx_32 专属：在 olddefconfig 之后强制钉死 HIGHMEM/HIGHPTE/BOUNCE/
-#           ARM_DMA_MEM_BUFFERABLE/VMSPLIT_2G、清掉 VMSPLIT_3G 等，再落定并就地断言。
+#        —— 32 位 ipq60xx_32 专属：强制钉死 HIGHMEM/HIGHPTE/BOUNCE/ARM_DMA_MEM_BUFFERABLE/
+#           VMSPLIT_2G、清掉 VMSPLIT_3G 等，再【用内核自己的 make】跑一次 olddefconfig 落定，
+#           最后就地断言最终 .config。
+#        —— 这一步的落定**不能**直接 exec scripts/kconfig/conf：Kconfig 的
+#           `source "arch/$SRCARCH/Kconfig"` 与 `$(srctree)/scripts/gcc-version.sh` 取的是
+#           **环境变量**，而 srctree/SRCARCH 只有内核顶层 Makefile 会计算并 export；
+#           直连 conf 会得到 `Recursive inclusion detected: arch//Kconfig` +
+#           `/scripts/gcc-version.sh: not found`，把内核配置目标 `.configured` 打成 Error 1
+#           （2026-12-17 CI 实证，见 docs/troubleshooting.md 第 36 节）。
 #   插入位置在 `.config` 已由 .config.set 复制就位之后、headers_install 之后、vermagic 之前。
 #
 # 纪律：
@@ -102,10 +109,14 @@ trap 'rm -f "$INS" "$INS.out"' EXIT
 	# 先跑一次非交互落定（仅补 NEW 符号）。绝不把 `yes "" | oldconfig` 当兜底：
 	# 那条路会对每个无默认值的可见提问默认回车=n，正是 CONFIG_HIGHMEM（无 default）
 	# 被打掉、而 CONFIG_ARM_MODULE_PLTS（default y）幸存、最终编出 0K highmem 内核的根因。
-	printf '\t@$(KERNEL_MAKE) olddefconfig >/dev/null 2>&1 || true\n'
-	# 再由独立脚本把 32 位 256MB 内存档关键符号（HIGHMEM/HIGHPTE/BOUNCE/
-	# ARM_DMA_MEM_BUFFERABLE/VMSPLIT_2G，关 VMSPLIT_3G 等）强制钉死并就地断言，
-	# 内部只跑 olddefconfig、不回退交互 oldconfig。失败即中止，杜绝 0K highmem 内核流出。
+	# 失败不再静默吞掉（旧的 `|| true` 会把真实报错埋掉）：非 0 时打印一条警告，
+	# 编译阶段内核自己的 syncconfig 还会再复核一次。
+	printf '\t@$(KERNEL_MAKE) olddefconfig >/dev/null 2>&1 || echo "[qsdk-ax5] 警告：内核 olddefconfig 返回非 0（NEW 符号可能未全部落定）"\n'
+	# 再由独立脚本钉死 32 位 256MB 内存档关键符号（HIGHMEM/HIGHPTE/BOUNCE/
+	# ARM_DMA_MEM_BUFFERABLE/VMSPLIT_2G，关 VMSPLIT_3G 等），并**用内核自己的 make**
+	# 再跑一次 olddefconfig 落定（绝不能直接调 scripts/kconfig/conf：缺它拿不到的
+	# srctree/SRCARCH，会 arch//Kconfig 自包含失败，见 docs/troubleshooting.md 第 36 节），
+	# 最后断言最终 .config；失败即中止，杜绝 0K highmem 内核流出。
 	printf '\t@bash $(SCRIPT_DIR)/force-kernel-memory-config.sh --kernel-dir "$(LINUX_DIR)" --subtarget "$(SUBTARGET)" --arch arm\n'
 } > "$INS"
 
@@ -135,5 +146,16 @@ if [ "$DRY_RUN" = "1" ]; then
 fi
 
 cat "$OUT" > "$TARGET"
+
+# 插入后自检：三处关键行必须恰好各出现一次（防止块内容被改坏、或只插进半截而无察觉）。
+# 用 grep -F 做字面整行族匹配，不走正则，避免 $ ( ) 被当元字符。
+check_ins_once() {
+	n="$(grep -cF "$1" "$TARGET" || true)"
+	[ "$n" -eq 1 ] || die "插入后自检失败：期望恰好 1 处，实际 $n 处 —— $1"
+}
+check_ins_once '@echo "[qsdk-ax5] 内核配置：自动落定未定义（NEW）符号"'
+check_ins_once '@$(KERNEL_MAKE) olddefconfig >/dev/null 2>&1 || echo "[qsdk-ax5] 警告：内核 olddefconfig 返回非 0'
+check_ins_once '@bash $(SCRIPT_DIR)/force-kernel-memory-config.sh --kernel-dir "$(LINUX_DIR)" --subtarget "$(SUBTARGET)" --arch arm'
+
 log "已插入 NEW 符号自动落定：${TARGET#"$TREE"/}"
 log "完成"

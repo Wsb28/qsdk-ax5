@@ -102,8 +102,11 @@
   (NF_CONNTRACK_DSCPREMARK_EXT) [N/y/?] (NEW) aborted!`，不再是 `ARCH_MULTI_V4`。
 - 关键判据：整段 `--syncconfig` 输出里 `(NEW)` **只有 1 处**——`conf` 一遇到未落定符号就立即
   abort，所以**每次只暴露一个**。补一个就重跑一轮，是典型的打地鼠。
-- 一次列全的办法：内核目录里跑 `scripts/kconfig/conf --listnewconfig Kconfig`
-  （本次已接入 `verify-kernel-config.sh`，会打印 `== 内核符号落定检查（NEW）==` 并列出全部）。
+- 一次列全的办法：在内核目录里经由**内核自己的 make** 跑 `make ARCH=arm listnewconfig`
+  —— 不要直连 `scripts/kconfig/conf`：缺 make 才会导出的 `srctree`/`SRCARCH` 会让 Kconfig 把
+  `arch/$SRCARCH/Kconfig` 解析成自包含的 `arch//Kconfig`（第 36 节有完整复盘）。
+  （本次已接入 `verify-kernel-config.sh`，会打印 `== 内核符号落定检查（NEW）==` 并列出全部；
+  该探测也已改为经内核 make 运行。）
   凡列出的符号，逐条补进 `overlay/target/linux/ipq60xx/ipq60xx_32/config-default` 末尾。
 - 为什么这些符号没有值：它们只存在于基线自带的内核树（`qca/src/linux-5.4`，含高通私有补丁），
   `target/linux/generic/config-5.4`（上游 OpenWrt 版）与 `target/linux/ipq60xx/config-5.4`
@@ -281,6 +284,10 @@
 - 已改为「集合差」：复制 `.config` 到临时文件 → `KCONFIG_CONFIG=<tmp> conf --olddefconfig`
   把 NEW 按默认值补进临时文件 → 与原 `.config` 做符号集合差，差出来的就是全集。
   不解析任何子命令的输出格式，也绝不动真正的 `.config`。
+- 再补一条（2026-12-17，见第 36 节）：上述「集合差」当时仍是**直连 `scripts/kconfig/conf`** 实现的，
+  依旧缺 make 才会导出的 `srctree`/`SRCARCH` ⇒ conf 一执行就非 0、又被 `|| true` 吞掉，
+  临时 `.config` 原封不动 ⇒ 差集恒为空 ⇒ **依旧假报「无 NEW」**。现已改为经内核自己的 make
+  跑 `olddefconfig`，并把「探测未能完成」独立报 `[FAIL]`，不再与「无 NEW」混为一谈。
 
 **根因之外：为什么一直「一次一个」**
 
@@ -2248,6 +2255,7 @@ kmodloader: 54 modules could not be probed
   VMSPLIT_2G/VMSPLIT_3G(_OPT)/VMSPLIT_1G 的所有现有行 → 追加权威取值（2G 唯一、3G 系列关）
   → **只跑非交互 olddefconfig（绝不回退 `yes "" | oldconfig`）** → 就地断言最终 `.config`，
   失败即中止。只在 `--subtarget ipq60xx_32` 时生效，幂等。
+  （这步落定的调用方式在第 36 节被修正：必须走内核自己的 make，不能直连 `scripts/kconfig/conf`。）
 - `scripts/patch-kernel-config-stage.sh`：注入块去掉 `yes "" | oldconfig` 危险回退，改为
   调上面的 force 脚本。
 - 子目标 `config-default`：补全 `# CONFIG_VMSPLIT_1G/3G/3G_OPT is not set`（与 friend_config 一致）。
@@ -2267,3 +2275,79 @@ kmodloader: 54 modules could not be probed
 - 启动行不再是 `0K highmem`，应能看到非 0 的 highmem 计数，且 zone 列表出现 **HighMem zone**；
 - NSS 固件拷贝后正常 probe，不再 `paging request ... *pgd=00000000`、不再 panic；
 - 之后进入 `cnss2`/`qca-wifi` 起 radio 的验证（第 34.6 节后半）。
+
+---
+
+## 36. 内核配置阶段直连 `scripts/kconfig/conf`：缺 `srctree`/`SRCARCH` 把 `.configured` 打成 Error 1
+
+### 36.1 现象（CI，2026-12-17 14:07–14:32 那一跑；Linux 5.4.213 / ipq60xx_32）
+
+- 「NEW 符号自动落定」块一执行就报错，整份构建日志里 `Error 2` 只有这一条链，`[build][ERROR]` 一条也没有——
+  失败发生在**内核配置目标 `.configured`**，编译根本没开始：
+
+```
+[qsdk-ax5] 内核配置：自动落定未定义（NEW）符号
+sh: 1: /scripts/gcc-version.sh: not found
+init/Kconfig:18: syntax error
+init/Kconfig:17: invalid statement
+sh: 1: /scripts/clang-version.sh: not found
+Recursive inclusion detected.
+Inclusion path:
+  current file : arch//Kconfig
+  included from: arch//Kconfig:10
+make[4]: *** [Makefile:62: .../linux-ipq60xx_ipq60xx_32/linux-5.4.213/.configured] Error 1
+make[3]: *** [Makefile:13: compile] Error 2
+make[2]: *** [target/Makefile:25: target/linux/compile] Error 2
+make: *** [include/toplevel.mk:254: world] Error 2
+```
+
+### 36.2 根因：Kconfig 的 `$VAR` 取环境变量，而只有内核 make 会导出 `srctree`/`SRCARCH`
+
+- Kconfig 文件里 `source "arch/$SRCARCH/Kconfig"`、`$(srctree)/scripts/gcc-version.sh` 这类写法，
+  `$VAR` 展开取的是**环境变量**，不是 make 变量。
+- 这两个变量由内核顶层 `Makefile` 计算并显式 `export`（in-source 构建时 `srctree := .`、
+  `SRCARCH := $(ARCH)`），**只有经由 make 运行才会进环境**。
+- 上一版 `force-kernel-memory-config.sh` 为了「落定 .config」直接 exec
+  `$KDIR/scripts/kconfig/conf --olddefconfig Kconfig`，只给了 `ARCH`/`KCONFIG_CONFIG` 而没给
+  `srctree`/`SRCARCH` ⇒ `$(srctree)` 变空 → `/scripts/gcc-version.sh`；
+  `arch/$SRCARCH/Kconfig` 变 `arch//Kconfig` → kconfig 判为自包含递归 →
+  `Recursive inclusion detected` → conf 非 0 ⇒ `.configured` Error 1。
+- 对照：同一棵树的**工具链内核头**那一步走的是 `yes '' | make -C ... --oldconfig`，经过 make、
+  env 齐全，因此它从不在这一步翻车（本次日志里工具链的 `.configured`/`.built` 都正常落地）。
+
+### 36.3 门禁那 3 条 `autoconf.h` `[FAIL]` 是症状，不是独立缺陷
+
+- 那一跑门禁读到的 `autoconf.h` 缺 `HIGHMEM`/`BOUNCE`、且有 `VMSPLIT_3G`，但同一份 `.config`
+  的那一段却全 `[OK]`——因为 `.config` 是**本次**被钉过的（脚本第 1–2 步先改 `.config`、第 3 步才失败），
+  而 `autoconf.h` **不是**本次生成的：内核配置阶段夭折、编译从未开始，从没有 syncconfig 重写它。
+- 树里留下的那份 `autoconf.h` 产自「工具链内核头」那一步：它当时还没有 `.config`，kconfig 于是落到
+  `init/Kconfig` 的 `DEFCONFIG_LIST`（`/boot/config-$(shell,uname -r)`），拿 **runner 宿主内核配置**
+  `/boot/config-6.8.0-1077-azure` 当种子，对同一棵 ARM 树跑 `--oldconfig`。ARM 侧
+  `HIGHMEM` 无 default ⇒ n、`BOUNCE` 依赖 HIGHMEM ⇒ n、`VMSPLIT_3G` 是 choice 默认 ⇒ y、
+  `ARM_MODULE_PLTS` 是 `default y` ⇒ y——与门禁读到的三个值逐条吻合。
+- 所以：把配置阶段修好、内核真正编起来之后，syncconfig 会用我们钉死的 `.config` 重生成
+  `autoconf.h`，这三条判据自然转绿。
+
+### 36.4 修法：落定 `.config` 一律走内核自己的 make
+
+- `overlay/scripts/force-kernel-memory-config.sh`（与仓库 `scripts/` 同名副本逐字节一致）：第 3 步改为
+  `( cd "$KDIR" && export MAKEFLAGS= ; make -s ARCH="$ARCH_NAME" KCONFIG_CONFIG="$CFG" olddefconfig )`
+  —— 由内核 Makefile 自己导出 `srctree`/`SRCARCH`，等价于 OpenWrt 的 `$(KERNEL_MAKE)` 语义；
+  失败时把 make 的原始输出原样打印再中止，不再留下 `arch//Kconfig` 这种哑谜。清 `MAKEFLAGS`
+  是为了不把外层目标树的 jobserver 参数带进这次嵌套 make。
+- 新增第 5 步「编译态提示」：看 `include/generated/autoconf.h` 是否已反映 HIGHMEM/BOUNCE/PLTS，
+  只提示不判决（硬门禁在 `verify-kernel-config.sh`，它在完整编译之后跑）。
+- `scripts/patch-kernel-config-stage.sh`：注入块里 `... olddefconfig >/dev/null 2>&1 || true`
+  改成非 0 时打印警告（旧 `|| true` 会把真实报错埋掉）；插入后新增三处关键行的自检
+  （`grep -F` 字面匹配、各自恰好 1 处），块内容被改坏即报错；头部补了「为什么不能直连 conf」的说明。
+- `scripts/verify-kernel-config.sh`：`autoconf.h` 段新增排查提示——缺 `$KD/.configured` 或
+  `include/config/auto.conf` 时先打印 `[note] 内核配置阶段未完成`，避免把「配置阶段没跑完」
+  误读成「取值被 kconfig 关掉」。
+- 不动驱动源码、内核源码、工作流。
+
+### 36.5 重跑判据（CI）
+
+- 日志里不再出现 `Recursive inclusion detected` / `/scripts/gcc-version.sh: not found`；
+- `.configured` 落地，构建越过内核配置进入编译（`make[5]: ... dtbs` 段照第 33 节那样过）；
+- 门禁 `== 编译态校验：autoconf.h ==` 段三条转 `[OK]`（`HIGHMEM=1`、`BOUNCE=1`、无 `VMSPLIT_3G`）；
+- 之后才谈镜像产物与真机刷写（第 35.6 节的串口判据继续适用）。
