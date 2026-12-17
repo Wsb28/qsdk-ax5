@@ -1958,3 +1958,80 @@ else { vaddr = page_address(page) + offset; op(vaddr,...);}/* 低端页：直接
 - 启动行应从 `0K highmem` 变为**非 0 highmem**，`totalpages` 应回到约 57088（223MiB，尾段纳入）；
 - `insmod qca_nss_drv` 的 `set sdma ...` 之后**不再 panic**，NSS core 0 probe 通过；
 - 随后才是第二十九节的 wifili 注册与出 wlan 接口链路，继续按既有验收清单核对扫描/接口。
+
+
+---
+
+## 32. 阶段二·第十五轮：四项内存档/kdump 仍未落定 —— 内核配置的「主配置层覆盖子目标层」（2026-12-17）
+
+### 32.1 现象（CI 全量构建，verify-kernel-config 输出）
+
+第三十一节把九项写进子目标 `config-default` 后，CI 复跑出现「一半生效、一半不生效」：
+
+- `[OK]`：`HIGHMEM` / `HIGHPTE` / `BOUNCE` / `ARM_DMA_MEM_BUFFERABLE` / `VMSPLIT_2G`；
+- `[FAIL]`：`CONFIG_ARCH_IPQ256M=y` **缺失**、`CONFIG_IPQ_MEM_PROFILE=0`（现值 0，不是 256）、
+  `CONFIG_KEXEC=y`、`CONFIG_CRASH_DUMP=y`（两项都应关闭）。
+
+即：写在同一段、同一文件里的九项，五生效四失效 —— 说明问题不是符号名或依赖，而是**写入的层不对**。
+
+### 32.2 根因：内核 `.config` 的最后一层是「顶层 `.config` 的 `CONFIG_KERNEL_*`」
+
+本基线内核 `.config` 由 `include/kernel-defaults.mk` 的 `Kernel/Configure/Default` 组装：
+
+```make
+$(LINUX_CONF_CMD) > $(LINUX_DIR)/.config.target          # generic + ipq60xx + 子目标 config-default 三份合并
+awk '/^(#[[:space:]]+)?CONFIG_KERNEL/{sub("CONFIG_KERNEL_","CONFIG_");print}' $(TOPDIR)/.config >> $(LINUX_DIR)/.config.target
+$(SCRIPT_DIR)/kconfig.pl 'm+' '+' $(LINUX_DIR)/.config.target /dev/null $(LINUX_DIR)/.config.override > $(LINUX_DIR)/.config.set
+```
+
+关键是第二行：**顶层 `.config`（OpenWrt 主配置）里所有 `CONFIG_KERNEL_*` 会被去掉前缀、追加到内核配置文件的末尾**；
+而 `.config.target` 由 `kconfig.pl` 按「后行覆盖前行」加载（`load_config` 在该步 mod_plus=0），
+所以这批追加行的优先级**高于**三份配置里的任何同名项，包括子目标 `config-default`。
+
+于是这四项被主配置层整片压掉：
+
+| 符号 | 子目标 config-default（本仓） | 顶层 .config 的 `CONFIG_KERNEL_*`（基线自带） | 内核 .config 实测 |
+| --- | --- | --- | --- |
+| `IPQ_MEM_PROFILE` | `=256` | `CONFIG_KERNEL_IPQ_MEM_PROFILE=0` | `=0` |
+| `ARCH_IPQ256M` | `=y` | `# CONFIG_KERNEL_ARCH_IPQ256M is not set` | 被 not set 覆盖后清除 |
+| `KEXEC` | `# ... is not set` | `CONFIG_KERNEL_KEXEC=y` | `=y` |
+| `CRASH_DUMP` | `# ... is not set` | `CONFIG_KERNEL_CRASH_DUMP=y` | `=y` |
+
+符号定义在 `config/Config-kernel.in`：`KERNEL_IPQ_MEM_PROFILE`（int，`range 0 1024`，default 0）、
+`KERNEL_ARCH_IPQ256M`（bool）、`KERNEL_KEXEC`（bool）、
+`KERNEL_CRASH_DUMP`（bool，**default y 且 `select KERNEL_KEXEC`** —— 顶层 `KEXEC=y` 就是被它带动开的）。
+这两条本来就要求写「主配置层」，参照件 v17 的 OpenWrt 配置同样把它写在主配置层
+（`CONFIG_KERNEL_IPQ_MEM_PROFILE=256`、`CONFIG_KERNEL_ARCH_IPQ256M=y`）。
+
+而 `HIGHMEM/HIGHPTE/BOUNCE/VMSPLIT_2G/ARM_DMA_MEM_BUFFERABLE` 之所以生效，只是因为
+**基线顶层 `.config` 里没有它们的同名 `CONFIG_KERNEL_*` 行**，子目标层得以唯一生效 —— 不是它们「写对了层」。
+
+### 32.3 复刻验证（本地，真实脚本）
+
+用基线仓的三份配置文件（`target/linux/generic/config-5.4`、`target/linux/ipq60xx/config-5.4`、
+`target/linux/ipq60xx/ipq60xx_32/config-default`）+ 本仓 overlay 的 `config-default`
++ 基线顶层 `.config` 的 `CONFIG_KERNEL_*` 行，串起与 `Kernel/Configure/Default` 同构的链路
+（`scripts/kconfig.pl` 取基线树内真实副本）：
+
+- 改前：`HIGHMEM=y / HIGHPTE=y / BOUNCE=y / VMSPLIT_2G=y / ARM_DMA_MEM_BUFFERABLE=y`，
+  而 `ARCH_IPQ256M` 变 `is not set`、`IPQ_MEM_PROFILE=0`、`KEXEC=y`、`CRASH_DUMP=y`
+  —— 与 CI 的四项 `[FAIL]` 逐项一致；
+- 改后（四项改写到主配置层）：`ARCH_IPQ256M=y`、`IPQ_MEM_PROFILE=256`、
+  `# CONFIG_KEXEC is not set`、`# CONFIG_CRASH_DUMP is not set`，其余五项保持 `=y`。
+
+### 32.4 修法：四项移到主配置层，子目标层不再重复写
+
+- `configs/diffconfig-stage2` 新增：`CONFIG_KERNEL_IPQ_MEM_PROFILE=256`、`CONFIG_KERNEL_ARCH_IPQ256M=y`、
+  `# CONFIG_KERNEL_KEXEC is not set`、`# CONFIG_KERNEL_CRASH_DUMP is not set`
+  （`build.sh` 的 `merge_config_fragment` 按同名符号**原位替换**，不留旧行）；
+- `overlay/target/linux/ipq60xx/ipq60xx_32/config-default` 里这四项**撤出**（改为注释说明），
+  只保留 `HIGHMEM/HIGHPTE/BOUNCE/VMSPLIT_2G/ARM_DMA_MEM_BUFFERABLE` 这类主配置层没有同名项的符号；
+- `scripts/build.sh` 阶段二硬校验新增四条**主配置层断言**（`CONFIG_KERNEL_IPQ_MEM_PROFILE=256`、
+  `CONFIG_KERNEL_ARCH_IPQ256M=y`、两个 `# CONFIG_KERNEL_... is not set`），配置阶段即失败，
+  不再等到编完固件；
+- `scripts/verify-kernel-config.sh` 仍对最终内核 `.config` 断言九项，提示文字改为指明「应由主配置层落定」。
+
+### 32.5 判据
+
+- CI：`== 32 位 256MB 内存档 ==` 段九项应全 `[OK]`，`build.sh` 阶段二的「主配置层已落定 / 已关闭」日志出现；
+- 串口：启动行 `highmem` 非 0、`set sdma ...` 之后不再 panic，随后进入 wifili 注册与出 wlan 接口链路。

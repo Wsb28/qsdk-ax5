@@ -171,10 +171,10 @@ check_on  HIGHPTE              "页表本身也放高端内存，与 HIGHMEM 配
 check_on  BOUNCE               "32 位 blk/DMA 弹跳缓冲，HIGHMEM 的硬依赖，不开 HIGHMEM 也会被连带关"
 check_on  ARM_DMA_MEM_BUFFERABLE "ARM DMA 内存 bufferable 属性一致性，参考件开启"
 check_on  VMSPLIT_2G           "用户/内核 2G/2G 划分，高内存布局前提"
-check_on  ARCH_IPQ256M         "QCA IPQ 256MB 内存档选择"
-check_val IPQ_MEM_PROFILE 256  "QCA 内存档变量必须=256，选错档预留/内存布局全错"
-check_off KEXEC                "参考件明确关闭；开它会改 crashkernel 预留并干扰内存布局"
-check_off CRASH_DUMP           "与 KEXEC 配套，参考件明确关闭"
+check_on  ARCH_IPQ256M         "QCA IPQ 256MB 内存档选择（必须由主配置层 CONFIG_KERNEL_ARCH_IPQ256M 落定，见第 32 节）"
+check_val IPQ_MEM_PROFILE 256  "QCA 内存档变量必须=256；必须由主配置层 CONFIG_KERNEL_IPQ_MEM_PROFILE 落定，子目标层会被覆盖（见第 32 节）"
+check_off KEXEC                "必须由主配置层 CONFIG_KERNEL_KEXEC 关闭；CRASH_DUMP 默认 y 且 select 它，见第 32 节"
+check_off CRASH_DUMP           "必须由主配置层 CONFIG_KERNEL_CRASH_DUMP 关闭（默认 y，会 select KEXEC），见第 32 节"
 
 echo "== 32 位串口 console（ttyMSM0，BLSP1 UART3 / qcom,msm-uartdm） =="
 # 这些符号由 target/linux/ipq60xx/config-5.4 与 generic/config-5.4 提供，本仓不重复写。

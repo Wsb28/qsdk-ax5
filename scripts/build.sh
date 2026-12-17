@@ -239,6 +239,24 @@ case "$(basename "${CONFIG_FILE:-}")" in
 		if ! grep -q '^\./lib/modules/[^/]*/qca-nss-drv\.ko$' <<<"$_drv_list"; then
 			die "承载包 ${_drv_pkg#"$REPO_ROOT/"} 内缺少 lib/modules/<ver>/qca-nss-drv.ko（v17 配套预编译件）；已关闭内编 drv，包内必须带这颗。"
 		fi
+		# 内核内存档与 kdump 四件套必须落在「主配置层」。原因：内核配置阶段
+		# （include/kernel-defaults.mk 的 Kernel/Configure/Default）会把本 .config 里
+		# 所有 CONFIG_KERNEL_* 去前缀追加到内核配置末尾，后行覆盖前行 —— 所以这四项
+		# 只有写成 CONFIG_KERNEL_* 才真正生效；写在子目标 config-default 里会被无声压掉
+		# （实测：IPQ_MEM_PROFILE 归 0、ARCH_IPQ256M 变 not set、KEXEC/CRASH_DUMP 变 y）。
+		# 详见 docs/troubleshooting.md 第 32 节。
+		if ! grep -q '^CONFIG_KERNEL_IPQ_MEM_PROFILE=256$' .config; then
+			die "阶段二必须在主配置层落定 CONFIG_KERNEL_IPQ_MEM_PROFILE=256（内核配置阶段会用它覆盖子目标 config-default）。请检查 configs/diffconfig-stage2"
+		fi
+		if ! grep -q '^CONFIG_KERNEL_ARCH_IPQ256M=y$' .config; then
+			die "阶段二必须在主配置层落定 CONFIG_KERNEL_ARCH_IPQ256M=y（同上，子目标层的取值会被覆盖）。请检查 configs/diffconfig-stage2"
+		fi
+		for _off in KEXEC CRASH_DUMP; do
+			if ! grep -q "^# CONFIG_KERNEL_${_off} is not set$" .config; then
+				die "阶段二必须在主配置层关闭 CONFIG_KERNEL_${_off}（# ... is not set）：CONFIG_KERNEL_CRASH_DUMP 默认 y 且 select KERNEL_KEXEC，被带开后会改 crashkernel 预留、挤占 2G/2G 恒等映射窗口。请检查 configs/diffconfig-stage2"
+			fi
+			done
+		log "阶段二内存档校验通过：主配置层已落定 IPQ_MEM_PROFILE=256 / ARCH_IPQ256M=y，且已关闭 KEXEC/CRASH_DUMP"
 		log "阶段二 NSS 提供者校验通过：ssdk / dp 由默认基线内编，drv 由承载包 v17 配套预编译件提供（与 qca-wifi wifili ABI 同源）"
 		;;
 esac

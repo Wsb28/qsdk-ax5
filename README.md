@@ -78,7 +78,7 @@
 
 1. **阶段 0 基线与环境**：拉基线、装依赖、先跑通一次参考机型的完整编译。
 2. **阶段 1 设备适配 + 过渡件**：补 DTS 与镜像配方，先出一个**关无线**、能启动能上网的精简件（保底与排障基线）。**✅ 已完成（2026-12-15）**，真机证据见 `docs/troubleshooting.md` 第二十节。
-3. **阶段 2 无线打通**：接入 **QSDK 专有无线栈**（预编译 `nwrt-wifi` 整包 + 内核树版 `kmod-cfg80211-linux`；NSS 内核件为「`qca-ssdk` / `qca-nss-dp` 走默认基线树内自编，`qca-nss-drv` 随承载包用与 qca-wifi 严格配套的 v17.0 预编译件」——现编 drv 与预编译 qca-wifi 的 wifili ABI 不匹配，见 docs 第 29 节），目标是出现 `wlan0` / `wlan1` 且能扫描。**不走 ath11k**，理由见本节末。
+3. **阶段 2 无线打通**：接入 **QSDK 专有无线栈**（预编译 `nwrt-wifi` 整包 + 内核树版 `kmod-cfg80211-linux`；NSS 内核件为「`qca-ssdk` / `qca-nss-dp` 走默认基线树内自编，`qca-nss-drv` 随承载包用与 qca-wifi 严格配套的 v17.0 预编译件」——现编 drv 与预编译 qca-wifi 的 wifili ABI 不匹配，见 docs 第 29 节），目标是出现 `wlan0` / `wlan1` 且能扫描。**不走 ath11k**，理由见本节末。阶段二的内核内存档与 kdump 四项（`IPQ_MEM_PROFILE=256`、`ARCH_IPQ256M=y`、`KEXEC`/`CRASH_DUMP` 关）必须写在**顶层 `.config` 的 `CONFIG_KERNEL_*`**，写进子目标 `config-default` 会被内核配置阶段无声覆盖（见 `docs/troubleshooting.md` 第 32 节）。
 4. **阶段 3 性能与稳定性**：NSS 硬件加速、CPU 调频、24 小时稳定性。
 5. **阶段 4 内核 6.x**：换基到 `qualcommax/ipq60xx`，复用 DTS 与校准文件。
 
@@ -178,7 +178,8 @@ sudo apt-get install -y gcc g++ binutils patch bzip2 flex make gettext \
   - ✅ 不死 U-Boot 刷 `factory.ubi` 完整启动进 LuCI（Redmi AX5，ARMv7，5.4.213，可用内存约 160/212 MB）。
   - ✅ 1WAN+3LAN 正常，LAN 桥 br-lan=eth0/eth1/eth2，真机链路协商到 **1.0 Gbps**。
   - ⏳ `sysupgrade.bin` 在 LuCI 内升级并保留配置：尚未验证（仓内暂无 `lib/upgrade/platform.sh`，计划随阶段 2 一并补，误写卷有变砖风险，验证前只用不死 U-Boot 刷 `factory.ubi`）。
-- 阶段 2：出现 `wlan0` / `wlan1`，能扫描、关联、拿 DHCP、访问外网；5G 可用。（阶段 2 的首次验证先只看「接口出现 + 能扫描」，关联与外网串到下一步，仍是一次只改一个变量。）
+- 阶段 2：出现 `wlan0` / `wlan1`，能扫描、关联、拿 DHCP、访问外网；5G 可用。
+  - 内核启动行 `highmem` 非 0（32 位 256MB 内存档生效），`insmod qca_nss_drv` 打印 `set sdma ...` 之后不再 panic。（阶段 2 的首次验证先只看「接口出现 + 能扫描」，关联与外网串到下一步，仍是一次只改一个变量。）
 
 ---
 

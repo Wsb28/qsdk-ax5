@@ -16,7 +16,7 @@
 | 文件 | 作用 | 用在哪个阶段 |
 | --- | --- | --- |
 | `seed-targets.config` | **目标种子**：把子目标落定为 32 位 `ipq60xx_32`。`build.sh` 在 `.config` 为空时自动写入，随后 `make defconfig` 会保留该选择 | 全部阶段（前置） |
-| `../overlay/target/linux/ipq60xx/ipq60xx_32/config-default` | **内核侧配置**（子目标 `config-default`，随 overlay 铺入）：**只**落定「只在 `ARCH=arm` 下可见、通用/目标配置里都没有值」的符号（`ARCH_MULTIPLATFORM`、`ARCH_MULTI_V7`、`CPU_V7`、`VFP`、`NEON`，以及 QSDK 私有符号）。**上游已写过的符号一律不要重复写** | 全部阶段（随 overlay） |
+| `../overlay/target/linux/ipq60xx/ipq60xx_32/config-default` | **内核侧配置**（子目标 `config-default`，随 overlay 铺入）：**只**落定「只在 `ARCH=arm` 下可见、通用/目标配置里都没有值」的符号（`ARCH_MULTIPLATFORM`、`ARCH_MULTI_V7`、`CPU_V7`、`VFP`、`NEON`，以及 QSDK 私有符号）。**上游已写过的符号一律不要重复写**；顶层 `.config` 已有 `CONFIG_KERNEL_*` 同名项的符号（`IPQ_MEM_PROFILE`/`ARCH_IPQ256M`/`KEXEC`/`CRASH_DUMP`）一律写在 `diffconfig-*`，写这里会被覆盖（见 `../docs/troubleshooting.md` 第 32 节） | 全部阶段（随 overlay） |
 | `diffconfig-stage1` | 无无线过渡件：32 位目标 + NAND/UBI + LuCI，并明确不开 ath11k / qca-wifi | 阶段一 |
 | `diffconfig-stage2` | 在 stage1 基础上接入 **QSDK 专有无线栈**：`nwrt-wifi`（预编译整包）+ 内核树版 `kmod-cfg80211-linux`，并**选上**基线内编的 `kmod-qca-nss-{dp,ssdk-nohnat,drv}`（承载包已不再自带这三颗 `.ko`，改由树内自编提供，与预编译 qca-wifi 同源；缺一颗 `build.sh` 直接失败，见 `../docs/troubleshooting.md` 第 27 节）。**不切 ath11k、不用 backports** —— IPQ6000 的无线就是 QCA 私有栈，理由与匹配性核对见 `../README.md` 与 `../overlay/README.md` | 阶段二 |
 | `diffconfig-stage3`（待补） | 在 stage2 基础上接入 NSS 硬件加速与 CPU 调频 | 阶段三 |
@@ -28,12 +28,15 @@
 - QSDK 的 IPQ 目标是 **32 位**（`ipq60xx_32`，`ARCH=arm`、`cortex-a7`）。配置完成后 `build.sh` 会用 `CONFIG_TARGET_SUBTARGET="..."` 做硬校验，非 `ipq60xx_32` 直接失败。
 - 配置里不要混入本机路径（`CONFIG_TARGET_ROOTFS_...` 之类的绝对路径），否则他人拉取后无法复现。
 - 阶段二已给出 `diffconfig-stage2`（无线）；它**是阶段一的超集**，`build.sh` 只合并指定文件本身、不叠加 stage1，所以阶段一那些行必须在这里再写一遍。阶段三的差量在首次编译跑通后再用源码树里的 `scripts/diffconfig.sh` 导出，避免提交未经构建验证的 `.config`。
-- **别把两层配置搞混**：本目录的 `diffconfig-*` 改的是 OpenWrt 顶层 `.config`（目标、软件包、rootfs 形态）；
-  内核选项由子目标的 `config-default` 负责（如 `ipq60xx_32/config-default`，见 `../overlay/README.md`）。
-  内核 `syncconfig` 的交互式提问只认后者，往前者里塞内核符号**不生效**。
-  （细节：`Kernel/Configure/Default` 确实会把顶层 `.config` 里**已存在**的 `CONFIG_KERNEL_*`
-  转成同名内核符号，但这只对 OpenWrt Kconfig 里**定义过**的 `CONFIG_KERNEL_*` 成立；
-  内核私有符号不属于这一类，只能写进内核配置文件。）
+- **别把两层配置搞混，也别以为子目标层最大**：本目录的 `diffconfig-*` 改的是 OpenWrt 顶层 `.config`
+  （目标、软件包、rootfs 形态），内核选项一般由子目标的 `config-default` 负责
+  （如 `ipq60xx_32/config-default`，见 `../overlay/README.md`）。
+- **但顶层 `.config` 里的 `CONFIG_KERNEL_*` 优先级最高**：`Kernel/Configure/Default` 会把顶层 `.config` 里
+  所有 `CONFIG_KERNEL_*` 去前缀后**追加到内核配置末尾**（后行覆盖前行），因此对「`config/Config-kernel.in`
+  里已定义、且基线顶层 `.config` 已给过值的符号」（如 `KERNEL_IPQ_MEM_PROFILE`、`KERNEL_ARCH_IPQ256M`、
+  `KERNEL_KEXEC`、`KERNEL_CRASH_DUMP`），**必须写在 `diffconfig-*` 里**，写进子目标 `config-default`
+  会被无声压掉。踩过的例子见 `../docs/troubleshooting.md` 第 32 节。
+- 判据是最终内核 `.config` 而不是「写在哪个文件里」：改完跑 `scripts/verify-kernel-config.sh`。
 - **内核报 `(NEW) aborted!` 时别只补一个**：`syncconfig` 一遇到未落定符号就立即中止，
   每次只暴露一个，逐个补等于打地鼠。两件事：
   - 现在已在**内核配置阶段**注入了一步自动落定（`scripts/patch-kernel-config-stage.sh`
