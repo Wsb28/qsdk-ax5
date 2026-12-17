@@ -3,6 +3,18 @@ CONFIG_ARCH_MMAP_RND_BITS=8
 # CONFIG_USB_QCOM_DIAG_BRIDGE is not set
 CONFIG_VMSPLIT_2G=y
 # CONFIG_VMSPLIT_3G is not set
+#
+# ARM_MODULE_PLTS：32 位内核模块远跳转（PLT 跳板）开关。**基线子目标 config-default
+#   第 114 行显式写的是 `# CONFIG_ARM_MODULE_PLTS is not set`，generic/config-5.4
+#   第 341 行也是 not set**，不存在「上游已给对、回归基线即可」。不开它时，内核模块
+#   加载器对 R_ARM_CALL/JUMP24 的可达范围只有内核映像附近 ±32MB；模块落在
+#   0x7f000000 段、内核符号在 0x81xxxxxx，间距约 34–35MB，于是
+#   `relocation 28 out of range`，cnss2 / qca_ssdk / qca_nss_dp / qca_nss_drv /
+#   cfg80211 / x_tables / nf_* / scsi 等大批 .ko 全部加载失败（真机 54 个模块未 probe），
+#   连锁出 qca_nss_drv Unknown symbol、qdf Unknown symbol cfg80211_vendor_cmd_reply，
+#   无线两条 radio 起不来。能出无线的同型参考件 friend_config.txt 第 442 行为
+#   CONFIG_ARM_MODULE_PLTS=y，这里显式落定。
+CONFIG_ARM_MODULE_PLTS=y
 CONFIG_ARCH_MULTIPLATFORM=y
 # CONFIG_ARCH_MULTI_CPU_AUTO is not set
 CONFIG_ARCH_MULTI_V6_V7=y

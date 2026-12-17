@@ -176,6 +176,18 @@ check_val IPQ_MEM_PROFILE 256  "QCA 内存档变量必须=256；必须由主配�
 check_off KEXEC                "必须由主配置层 CONFIG_KERNEL_KEXEC 关闭；CRASH_DUMP 默认 y 且 select 它，见第 32 节"
 check_off CRASH_DUMP           "必须由主配置层 CONFIG_KERNEL_CRASH_DUMP 关闭（默认 y，会 select KEXEC），见第 32 节"
 
+echo "== 32 位模块远跳转 PLT（模块 relocation 28 out of range 修复） =="
+# 真机串口实证卡点（2026-12-17 20:19 固件）：内核已起到加载模块阶段，cnss2 / qca_ssdk /
+# qca_nss_dp / qca_nss_drv / cfg80211 / x_tables / nf_* / scsi_mod / leds_gpio 等接连报
+# `section 2 reloc N sym '...': relocation 28 out of range (0x7fxxxxxx -> 0x81xxxxxx)`，
+# kmodloader 最终 "54 modules could not be probed"；连带 qca_nss_drv Unknown symbol、
+# qdf Unknown symbol cfg80211_vendor_cmd_reply，wifi0/wifi1 被 disable、FW ini not found。
+# 根因：模块落在 0x7f000000（VMALLOC 模块区），内核符号在 0x81xxxxxx，间距约 34–35MB，
+# 超过 ARM R_ARM_CALL/JUMP24 的 ±32MB 直达范围；不开 ARM_MODULE_PLTS 时加载器不插 PLT
+# 跳板。基线子目标 config-default(第114行)与 generic/config-5.4(第341行)都显式关它，
+# 必须由本仓子目标 config-default 打开。详见 docs/troubleshooting.md 第 34 节。
+check_on  ARM_MODULE_PLTS    "32 位模块远跳转 PLT 跳板；不开则大批 .ko relocation 28 out of range、54 个模块加载失败、NSS/无线全挂"
+
 echo "== 32 位串口 console（ttyMSM0，BLSP1 UART3 / qcom,msm-uartdm） =="
 # 这些符号由 target/linux/ipq60xx/config-5.4 与 generic/config-5.4 提供，本仓不重复写。
 # 注意：不要校验 CONFIG_VT —— 通用配置是 # CONFIG_VT is not set，串口 console 并不需要

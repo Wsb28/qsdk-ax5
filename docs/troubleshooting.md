@@ -974,6 +974,10 @@ wifi_3_0.ko   -> qca_ol,qdf,qca-nss-drv,umac,cfg80211
 | 符号 | 上游 target | 我们 config-default（改前） | 对照件 |
 | --- | --- | --- | --- |
 | `CONFIG_ARM_MODULE_PLTS` | y | not set | y |
+> 注：该行“上游 target 给 y”的判断**已被 2026-12-17 真机日志推翻**——换基到
+> `Redmi-AX5` 后，基线**子目标** `config-default`(第114行)与 `generic/config-5.4`(第341行)
+> 都显式写 `# CONFIG_ARM_MODULE_PLTS is not set`，根本不存在“回归基线即 y”。本仓现已在
+> 子目标 `config-default` 显式 `CONFIG_ARM_MODULE_PLTS=y`，详见本节末尾与第 34 节。
 | `CONFIG_ARM_PATCH_IDIV` | y | not set | y |
 | `CONFIG_ARM_THUMB` | y | not set | y |
 | `CONFIG_SMP_ON_UP` | y | not set | y |
@@ -983,10 +987,15 @@ wifi_3_0.ko   -> qca_ol,qdf,qca-nss-drv,umac,cfg80211
 | `CONFIG_KEXEC` | not set | y | not set |
 | `CONFIG_PCIE_DW_PLAT` | not set | y | 无该项 |
 
-- `ARM_MODULE_PLTS` 被关最要命：32 位内核不开它，模块必须落在 ±16MB 窗内，qca-wifi 那几颗
-  `.ko`（`qca_ol` / `umac` / `wifi_3_0`）体量大，落不进去就加载失败 —— 即便符号齐全也起不来。
-- 这些都是"上游 target/generic 已有"的符号，按本仓纪律本就不该写进子目标。已**整行删除**，
-  回归基线值；`ZBOOT_ROM_BSS/TEXT` 的 `0x0` 也统一成 `0`。
+- `ARM_MODULE_PLTS` 被关最要命：32 位内核不开它，模块调用内核远符号没有 PLT 跳板，
+  超出 ±32MB 直达窗时 `relocation 28 out of range`，qca-wifi / cnss2 / NSS 那几颗
+  `.ko` 全部加载失败 —— 即便符号齐全也起不来（真机实证见第 34 节）。
+- **换基后的取值更正（2026-12-17）**：当时这些符号在旧树上“上游 target 已有”，按纪律
+  删子目标行、回归基线即可；但换到 `Redmi-AX5` 基线后，`ARM_MODULE_PLTS` 在基线
+  **子目标** `config-default`(第114行)与 `generic/config-5.4`(第341行)里都是显式 not set，
+  “回归基线”只会把它关回去。故 `ARM_MODULE_PLTS` 已在本仓子目标 `config-default`
+  **显式置 y**（不再依赖上游默认）。其余 `ARM_PATCH_IDIV/ARM_THUMB/VDSO/SMP_ON_UP`
+  本基线同样显式 not set，但与本次模块加载失败无因果，暂不动以保持单变量。
 
 **（2）内存档要三件套，只有一个 int 不够。**
 `-12 (ENOMEM)` / `FW ini not found` 的直接根因是内存布局仍落在"大内存"分支，而 256MB 档位由
@@ -2116,3 +2125,73 @@ endif
 
 - CI「设备树登记」段出现 `[OK] ... QCOM 列表已收窄（无 ipq8074 条目）`，构建不再停在 `dtbs` 的 `Error 2`；
 - 越过 `target/linux/install` 后，FIT 段应能取到 `fit-ax5-nand.itb`（而非 `[skip]`）。
+
+---
+
+## 34. 32 位模块 `relocation 28 out of range`，54 个 .ko 加载失败、NSS/无线全挂
+
+### 34.1 现象（真机串口，2026-12-17 20:19，固件 Linux 5.4.213 / r0-fa6134e5c）
+
+设备树收窄修复后固件能正常编出、刷机，内核这一次**没有**再崩在 NSS SDMA 环，而是顺利起到
+挂载 overlay、`procd init`、`kmodloader` 加载模块阶段。随后大批模块接连报同一类错：
+
+```
+ipq_cnss2: section 2 reloc 21 sym 'printk': relocation 28 out of range (0x7f034454 -> 0x8115d314)
+qca_ssdk: section 2 reloc 9  sym 'printk': relocation 28 out of range (0x7f0a10d0 -> 0x8115d314)
+cfg80211: section 2 reloc 0  sym 'rtnl_is_locked': relocation 28 out of range (0x7f1a7028 -> 0x8153c5c8)
+x_tables / nf_* / scsi_mod / leds_gpio / input_core / gpio_button_hotplug ... 同样 out of range
+kmodloader: 54 modules could not be probed
+```
+
+连锁后果：
+
+- `qca_nss_dp` / `qca_ssdk` 因自身没加载成功，`qca_nss_drv` 报一串 `Unknown symbol`（`nss_dp_*`、`fal_*`、`ppe_vsi_*`，err -2）；
+- qca-wifi 的 `qdf` 报 `Unknown symbol cfg80211_vendor_cmd_reply`（cfg80211 没加载）；
+- `qcawifi qcawificfg80211 disable radio wifi0/wifi1`、`******FW ini file not found******`，两条无线都起不来。
+
+### 34.2 根因：32 位内核没开 ARM_MODULE_PLTS，模块到内核符号间距超过 ±32MB
+
+- 地址实证：模块加载在 `0x7f000000` 一带（VMALLOC 模块区），被调内核符号在 `0x81xxxxxx`，
+  两者间距约 **34–35MB**。ARM 的 `R_ARM_CALL`/`R_ARM_JUMP24`（日志里的 relocation 28）是
+  24 位有偏立即数，直达范围只有 **±32MB**。
+- 不开 `CONFIG_ARM_MODULE_PLTS` 时，32 位模块加载器不会为越界调用插入 PLT 跳板，越界即
+  `relocation out of range`，整个模块加载失败；开了之后加载器自动分配 PLT 条目做中转，不再受距离限制。
+- **为什么本仓此前没修到**：第 21.8 节在旧基线（everything411/qsdk 树）上判断
+  `ARM_MODULE_PLTS`「上游 target 已给 y，子目标不该写、整行删除回归基线」。换到
+  `xmb505/ax5-32bit-wrt` 的 `Redmi-AX5` 基线后这个前提不再成立——
+  基线**子目标** `target/linux/ipq60xx/ipq60xx_32/config-default` 第 114 行显式写
+  `# CONFIG_ARM_MODULE_PLTS is not set`，`target/linux/generic/config-5.4` 第 341 行也是
+  not set。「回归基线」只会把它关回去。能出无线的同型参考件 `friend_config.txt` 第 442 行是
+  `CONFIG_ARM_MODULE_PLTS=y`。
+
+### 34.3 与 HIGHMEM 崩溃的关系（两个独立缺陷，且会互相掩盖）
+
+- 这是与第 31 节 HIGHMEM/SDMA panic **不同的第二个缺陷**：第 31 节崩在内核 NSS probe；
+  本次连 NSS 模块都没加载进去，自然走不到那个崩点。
+- 本次串口仍打印 `0K highmem`（`Memory: .../205824K ... 0K highmem`），说明上机的是
+  HIGHMEM 修复**尚未合入时构建**的旧固件；模块 PLTS 缺陷在更早阶段就把 NSS 挡住，
+  HIGHMEM 缺失导致的 panic 反而被掩盖。
+- 两者必须**同时**在最终固件里成立：`ARM_MODULE_PLTS=y` 让 NSS/qca-wifi 模块能加载，
+  HIGHMEM 三件套让 NSS 真正跑起来后不在 256MB 尾区崩。缺一不可。
+
+### 34.4 修法：子目标 config-default 显式置 y（不依赖上游默认）
+
+- `overlay/target/linux/ipq60xx/ipq60xx_32/config-default`：在 `CONFIG_VMSPLIT_2G=y`
+  旁显式加 `CONFIG_ARM_MODULE_PLTS=y`，并注明基线两层都显式关闭、不可回归默认。
+- 这是纯 target 内核符号（非 OpenWrt `CONFIG_KERNEL_*` 白名单项），放子目标层即可，
+  不需要写主配置层。
+- 只改配置，不动驱动、内核源码与工作流。
+- 基线同样显式关闭的 `ARM_PATCH_IDIV/ARM_THUMB/VDSO/SMP_ON_UP` 与本次故障无因果
+  （`SMP_ON_UP` 在 SMP=y 下本就无意义），本轮不动，保持单变量。
+
+### 34.5 门禁：最终内核 .config 硬校验
+
+- `scripts/verify-kernel-config.sh` 新增「32 位模块远跳转 PLT」段，`check_on ARM_MODULE_PLTS`；
+  编完内核后读最终 `.config`，不是 y 即判失败，杜绝再产出 54 模块全挂的固件。
+
+### 34.6 重编刷机判据（串口）
+
+- 不再出现任何 `relocation 28 out of range`；
+- `kmodloader` 不再有 `54 modules could not be probed`，`qca_nss_drv` 不再报 `Unknown symbol`；
+- NSS 正常 probe（出现 NSS Data Plane / 固件拷贝横幅），且**不**再崩在第 31 节的 SDMA 高地址页；
+- `cnss2` / `qca-wifi` 加载，`wifi0`/`wifi1` enable，不再 `FW ini file not found`，能扫描。
