@@ -122,6 +122,26 @@ check_on() {
 	fi
 }
 
+check_off() {
+	local sym="$1" why="$2"
+	if grep -qx "# CONFIG_${sym} is not set" "$KD/.config"; then
+		printf '  [OK]   %-34s %s\n' "# CONFIG_${sym} is not set" "$why"
+	else
+		printf '  [FAIL] 应关闭的 CONFIG_%s 未关闭（值：%s） %s\n' "$sym" "$(grep -E "^#? ?CONFIG_${sym}[= ]" "$KD/.config" | head -1)" "$why"
+		FAIL=1
+	fi
+}
+
+check_val() {
+	local sym="$1" want="$2" why="$3"
+	if grep -qx "CONFIG_${sym}=${want}" "$KD/.config"; then
+		printf '  [OK]   %-34s %s\n' "CONFIG_${sym}=${want}" "$why"
+	else
+		printf '  [FAIL] %-34s %s\n' "CONFIG_${sym}=${want} 不符（现值：$(grep -E "^#? ?CONFIG_${sym}[= ]" "$KD/.config" | head -1)）" "$why"
+		FAIL=1
+	fi
+}
+
 log "内核配置：$KD/.config"
 echo "== ARM 平台族（config-default 负责） =="
 check_on ARCH_MULTIPLATFORM "32 位多平台前提，ARCH_QCOM 依赖它"
@@ -138,6 +158,23 @@ check_on USE_OF              "设备树启动"
 check_on SMP                 "4 核 SMP"
 check_on AEABI               "EABI"
 check_on MMU                 "MMU"
+
+echo "== 32 位 256MB 内存档：高内存 / 弹跳缓冲 / DMA 一致性（NSS SDMA 环崩溃修复） =="
+# 真机串口实证卡点（2026-12-17）：nss_drv probe 预填 SDMA 环时 dma_map_page 命中
+# 0x8f009980（物理 0x4f000000，落在 256MB 的 43MB 尾区），pgd=0 -> 线性映射未建 ->
+# dma_cache_maint_page 走非 PageHighMem 分支解引用空指针 panic。崩机内核启动行实证
+# 0K highmem（总内存仅约 193MB 进低端线性映射）。无论修复此前因何缺失，这里对最终
+# 内核 .config 做硬门禁：以下符号必须与「能跑无线」的同源参考件 friend_config.txt 对齐，
+# 任一不符即判失败，杜绝再产出 0K highmem 固件。详见 docs/troubleshooting.md 第 31 节。
+check_on  HIGHMEM              "256MB 尾区(0x4d500000+43MB)是高端内存，不开则伙伴系统把无映射页当低内存"
+check_on  HIGHPTE              "页表本身也放高端内存，与 HIGHMEM 配套"
+check_on  BOUNCE               "32 位 blk/DMA 弹跳缓冲，HIGHMEM 的硬依赖，不开 HIGHMEM 也会被连带关"
+check_on  ARM_DMA_MEM_BUFFERABLE "ARM DMA 内存 bufferable 属性一致性，参考件开启"
+check_on  VMSPLIT_2G           "用户/内核 2G/2G 划分，高内存布局前提"
+check_on  ARCH_IPQ256M         "QCA IPQ 256MB 内存档选择"
+check_val IPQ_MEM_PROFILE 256  "QCA 内存档变量必须=256，选错档预留/内存布局全错"
+check_off KEXEC                "参考件明确关闭；开它会改 crashkernel 预留并干扰内存布局"
+check_off CRASH_DUMP           "与 KEXEC 配套，参考件明确关闭"
 
 echo "== 32 位串口 console（ttyMSM0，BLSP1 UART3 / qcom,msm-uartdm） =="
 # 这些符号由 target/linux/ipq60xx/config-5.4 与 generic/config-5.4 提供，本仓不重复写。

@@ -1879,3 +1879,82 @@ make[2]: *** [package/Makefile:68: package/install] Error 255
   `fatal: Invalid revision range ee53a240..HEAD` 各两次，来自 `feeds update` 对外部 feed 仓库的拉取
   （该 pin commit 在上游已被移除）。**不影响本仓构建**（`feeds update/install` 仍返回 0，构建照常推进）；
   `ee53a240` 在本仓与基线树 `feeds.conf*` 里均无踪迹。若之后出现据此的缺包报错，再按缺件 feed 处理。
+
+## 31. 阶段二·第十四轮：NSS core 填充 SDMA 环时崩在 dma_map_page —— 32 位高端内存未生效（2026-12-17）
+
+### 31.1 现象（串口实证，固件 r0-fa6134e5c，2026-08-20 runner 构建）
+
+第二十九节的 wifili 注册问题处理后，崩点再次精确后移，这次链路已经走得很深：
+
+- `qca-ssdk module init succeeded`、`EDMA ver 1 hw init`、`EDMA HW Reset completed`、NSS Data Plane 驱动横幅都正常；
+- `nss_driver - fw of size 861416 bytes copied to load addr: 40000000, nss_id : 0` 正常；
+- 打印出 `7f299b40: set sdma 8d47f100` 后立刻 panic，两次重启同一位置、同一地址，稳定复现。
+
+关键寄存器/栈：
+
+- `Unable to handle kernel paging request at virtual address 8f009980`，`*pgd=00000000`（该虚址所在 PGD 项为空，**线性映射根本没建**）；
+- `PC=dma_cache_maint_page+0x50/0x124`，`LR=b15_dma_map_area`，调用链
+  `dma_cache_maint_page ← arm_dma_map_page ← qca_nss_drv(_375=nss_core_alloc_paged_buffers) ← platform_drv_probe`；
+- 进程 `insmod`（kmodloader 装载 qca_nss_drv.ko 的 probe 阶段）。
+
+### 31.2 崩点源码：普通伙伴页做 DMA 同步
+
+`qca-nss-drv/nss_core.c` 的 `nss_core_alloc_paged_buffers` 预填 N2H/SDMA 描述符环：
+
+```c
+npage = alloc_page(GFP_ATOMIC);                 /* 普通伙伴分配 */
+skb_fill_page_desc(nbuf, 0, npage, 0, PAGE_SIZE);
+buffer = dma_map_page(nss_ctx->dev, npage, 0, PAGE_SIZE, DMA_FROM_DEVICE); /* 崩在这 */
+```
+
+`arch/arm/mm/dma-mapping.c` 的 `dma_cache_maint_page` 对**非高端内存页**走：
+
+```c
+if (PageHighMem(page)) { vaddr = kmap_atomic/page; ... }   /* 高端页：动态映射，安全 */
+else { vaddr = page_address(page) + offset; op(vaddr,...);}/* 低端页：直接取线性地址 —— 崩在这 */
+```
+
+这颗页被判成「低端页」，于是走 `page_address()` 拿永久线性地址做 cache 维护，但该线性地址的 PTE 为空 ⇒ 解引用 `0x8f009980` 即取指/访存异常。
+
+### 31.3 根因：256MB 物理内存的尾段超出 32 位线性映射窗口，却没被标成高端内存
+
+256MB 内存档（`ipq6018-memory.dtsi` 的 `__IPQ_MEM_PROFILE_256_MB__`）物理布局：
+
+- DDR 整段 `0x40000000 + 0x10000000`（256MB），中间被 nss/uboot/sbl/tz/smem/**wcnss(0x4ab00000+0x2800000)**/etr/m3_dump 等 `no-map` 预留挖洞；
+- 给 Linux 的可用 RAM 是「主段 0x41000000 起约 145MB」+「尾段 0x4d500000 起约 43MB」，合计约 223MiB（57088 页）。
+
+故障虚址 `0x8f009980` 减 `PAGE_OFFSET(0x80000000)` = 线性偏移 `0x0f009980`，对应**物理 `0x4f000000+`**，正落在尾段（43MB 高端段）内。
+
+32 位 ARM 2G/2G（`CONFIG_VMSPLIT_2G=y`）下，内核永久线性映射窗口约 192~197MB：
+
+- 启动行实证 `On node 0 totalpages: 49408`、`Memory: 185528K/197632K available (... 0K highmem)`，
+  即只把约 193MB 纳入**低端线性映射**，`0K highmem` 证明内核**没开 HIGHMEM**；
+- 尾段里「超过低端窗口」的物理页（含 0x4f000000）虽仍被释放进伙伴系统，但没有永久线性映射；
+- 不开 HIGHMEM 时它们不被识别为 `PageHighMem`，DMA 同步走错分支 ⇒ 访问空 PTE 崩溃。
+
+一句话：**这是 32 位高端内存配置问题，不是 NSS/EDMA 驱动或跨树二进制问题**。能出双频的同源参照件 friend_config.txt 对这一段的取值是 `HIGHMEM=y + HIGHPTE=y + BOUNCE=y + VMSPLIT_2G=y + ARCH_IPQ256M=y + IPQ_MEM_PROFILE=256 + ARM_DMA_MEM_BUFFERABLE=y`，且 `KEXEC/CRASH_DUMP` 均 `not set`；崩机固件恰好是 `0K highmem`。时间线也对得上：崩机固件是 CI runner 在 2026-08-20 构建的产物（`Linux version ... #0 ... Thu Aug 20 02:10:43 2026`），早于本节 HIGHMEM 三件套落进 config-default 的时间，即那颗内核里根本没有这组修复，并非驱动缺陷。
+
+### 31.4 修法：config-default 与参照件严格对齐
+
+`overlay/target/linux/ipq60xx/ipq60xx_32/config-default` 落定九项（只在子目标片段里写、目标级 config-5.4 不重复）：
+
+- 开：`CONFIG_HIGHMEM=y`、`CONFIG_HIGHPTE=y`、`CONFIG_BOUNCE=y`、`CONFIG_ARM_DMA_MEM_BUFFERABLE=y`、`CONFIG_VMSPLIT_2G=y`、`CONFIG_ARCH_IPQ256M=y`、`CONFIG_IPQ_MEM_PROFILE=256`；
+- 关：`# CONFIG_KEXEC is not set`、`# CONFIG_CRASH_DUMP is not set`（基线子目标默认开 kdump，会改 crashkernel 预留、压缩低端窗口，参照件不开）。
+
+依赖链已核实：本树 `arch/arm/Kconfig` 的 `HIGHMEM` 仅 `depends on MMU`（MMU=y），`HIGHPTE default y depends HIGHMEM`，BOUNCE 随 HIGHMEM 配套，无 QCA 私有门控，olddefconfig 不会把显式 `=y` 清掉。
+
+### 31.5 CI 门禁：把「0K highmem 固件」在构建后直接判死
+
+崩机固件属于「修复落进 config-default 之前」的旧产物；但只在配置片段里写 `=y` 而不校验最终内核 `.config`，将来仍可能因片段覆盖/合并疏漏再产出 `0K highmem` 的内核。为把这一类问题在出固件前拦住， `scripts/verify-kernel-config.sh` 新增「32 位 256MB 内存档」硬校验段，对 build_dir 内核 `.config` 逐项断言：
+
+- `check_on`：HIGHMEM / HIGHPTE / BOUNCE / ARM_DMA_MEM_BUFFERABLE / VMSPLIT_2G / ARCH_IPQ256；
+- `check_val IPQ_MEM_PROFILE 256`；
+- `check_off`：KEXEC / CRASH_DUMP。
+
+该校验已在 `.github/workflows/build-full.yml` 构建后无条件执行（第 258 行），任一不符即非零退出、CI 失败，不再让 0K highmem 的固件走到刷机环节。已用构造的「崩机同款坏 .config」（HIGHMEM not set、KEXEC=y）本地复刻，校验准确报 [FAIL] 且退出码 1；按 friend_config 配齐时全 [OK]。
+
+### 31.6 待验（重编刷机后串口核对）
+
+- 启动行应从 `0K highmem` 变为**非 0 highmem**，`totalpages` 应回到约 57088（223MiB，尾段纳入）；
+- `insmod qca_nss_drv` 的 `set sdma ...` 之后**不再 panic**，NSS core 0 probe 通过；
+- 随后才是第二十九节的 wifili 注册与出 wlan 接口链路，继续按既有验收清单核对扫描/接口。

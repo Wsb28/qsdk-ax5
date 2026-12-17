@@ -373,7 +373,32 @@ CONFIG_IPQ_MEM_PROFILE=256
 # 2) page_address()：qdf.ko / qca_ol.ko 的硬未解析符号。
 #    ARM 上 page_address 仅在 HIGHMEM 打开时才是可导出的函数；不开 HIGHMEM 时它是
 #    linux/mm.h 里的 static inline，内核不导出，qdf 一加载就 Unknown symbol。
+#
+# 2b) 256MB 内存子系统必须与能出无线的同型固件（friend_config.txt / xmb505 v17）
+#     逐项对齐，否则阶段二刷机会在 qca-nss-drv 加载时 panic：
+#       现象：qca-ssdk/EDMA 已过，"set sdma 8d47f100" 后
+#             "Unable to handle kernel paging request at virtual address 8f009980"
+#             PC=dma_cache_maint_page、LR=b15_dma_map_area，*pgd=00000000，
+#             调用者 qca_nss_drv（nss_core.c 的 dma_map_page，预填 SDMA 环）。
+#       根因：256MB profile 给 Linux 的 RAM 除主区(到 0x4A100000)外，m3_dump 之后还
+#             有 0x4D500000..0x50000000 这段 43MB 尾区。内核只把主区注册进线性映射
+#             （启动行 "Memory: .../197632K ... 0K highmem"），尾区物理页没有低内存
+#             恒等映射；一旦这种页进入普通分配器，NSS dma_map_page 走非 PageHighMem
+#             分支直接 page_address()+dmac_clean，就访问到未映射的 0x8F000000 段崩溃。
+#             能跑的同型配置是 HIGHMEM+HIGHPTE+BOUNCE 三件齐：高地址页被正确识别为
+#             PageHighMem，并由 CONFIG_BOUNCE 的回弹缓冲承接，驱动看到的恒为低内存页。
+#             仅开 HIGHMEM 而缺 BOUNCE/HIGHPTE 仍会崩——这正是本次实测的配置。
 CONFIG_HIGHMEM=y
+CONFIG_HIGHPTE=y
+CONFIG_BOUNCE=y
+CONFIG_ARM_DMA_MEM_BUFFERABLE=y
+
+# 2c) 关掉 kdump 两件套。基线 subtarget config-default 默认带 KEXEC/CRASH_DUMP=y，
+#     而能出无线的 friend_config 两者均为 not set；CRASH_DUMP 会为 crash kernel 预留
+#     线性地址、挤占本就紧张的 2G/2G 恒等映射窗口，与 256MB 尾区叠加会恶化低内存边界。
+#     本机型不需要 kdump，显式关闭以与参照固件一致（bool，用 "is not set"）。
+# CONFIG_KEXEC is not set
+# CONFIG_CRASH_DUMP is not set
 
 # 3) WCSS 基带远程处理器闭包（ipq_cnss2.ko 的 rproc_*/qmi_* 未解析符号）。
 #    DTS 节点 remoteproc@cd00000 compatible="qcom,ipq6018-wcss-pil" 由
