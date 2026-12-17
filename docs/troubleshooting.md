@@ -2195,3 +2195,75 @@ kmodloader: 54 modules could not be probed
 - `kmodloader` 不再有 `54 modules could not be probed`，`qca_nss_drv` 不再报 `Unknown symbol`；
 - NSS 正常 probe（出现 NSS Data Plane / 固件拷贝横幅），且**不**再崩在第 31 节的 SDMA 高地址页；
 - `cnss2` / `qca-wifi` 加载，`wifi0`/`wifi1` enable，不再 `FW ini file not found`，能扫描。
+
+## 35. PLTS 修好后模块全加载，但仍是 `0K highmem`、NSS 拷完固件崩在 dma_map_page
+
+### 35.1 现象（真机串口，2026-12-17 21:25，Linux 5.4.213）
+
+- 第 34 节的 `relocation 28 out of range` **全部消失**，`cnss2`/`qca_ssdk`/`qca_nss_dp`/
+  `cfg80211`/`x_tables`/`nf_*`/`scsi_mod` 等全部正常加载（证明 `ARM_MODULE_PLTS=y` 已生效，
+  刷的就是含最新改动的固件，不是刷旧包）。
+- 但启动行仍是 `Memory: ... 0K highmem`，zone 列表里**只有 Normal zone、没有 HighMem zone**
+  （开了 HIGHMEM 一定会打印 HighMem zone 行），即 HIGHMEM 实际没编进内核。
+- NSS 走到 `nss_driver - fw of size 861416 bytes copied to load addr: 40000000` 之后：
+  `Unable to handle kernel paging request at virtual address 9002a680`、`*pgd=00000000`、
+  `PC dma_cache_maint_page`、调用者 `arm_dma_map_page <- qca_nss_drv`，随即 panic。
+
+### 35.2 物理地址复核：崩在 256MB 尾区之外/之上的高地址页
+
+256MB profile（`ipq6018-memory.dtsi` 的 `__IPQ_MEM_PROFILE_256_MB__` 段）物理布局：
+
+| 区间 | 物理起 | 大小 |
+|---|---|---|
+| NSS 固件 | `0x40000000` | 8MB（no-map） |
+| Linux 主区 | `0x40800000` | 153MB |
+| uboot/sbl/tz/smem/q6 等 | `0x4A100000` 起 | 一段 no-map 预留洞 |
+| **Linux 尾区** | **`0x4D500000`** | **43MB，到 `0x50000000`（DDR 顶端）** |
+
+32 位 `VMSPLIT_2G` 下 `PAGE_OFFSET=0x80000000`、物理基址 `0x40000000`，线性偏移 `0x40000000`。
+尾区 `0x4D500000` 对应内核虚址 `0x8D500000`，顶端 `0x50000000` 对应 `0x90000000`。日志崩点
+虚址 `0x9002a680` 正是尾区最顶端/略过顶的页，线性映射未建（`*pgd=0`），与第 31 节同源——
+**尾区 43MB 必须靠 HIGHMEM 纳入伙伴系统、靠 BOUNCE 让 DMA 恒拿低内存页**。
+
+### 35.3 根因：合并出来是对的，但 HIGHMEM 在配置落定阶段被打回 n
+
+- 三份配置按 OpenWrt `kconfig.pl 'm+' '+'` 合并后，刚写出的 `.config` 里 `CONFIG_HIGHMEM=y`
+  **是正确的**（本地用基线真实 kconfig.pl + 真实 generic/target/subtarget 三份配置实证）。
+- 关键差异在 Kconfig：`arch/arm/Kconfig` 里 **`HIGHMEM` 没有 default（默认即 n）**，而
+  **`ARM_MODULE_PLTS` 是 `default y`**。
+- 内核配置阶段我们插入的「NEW 符号自动落定」原本带一条危险回退
+  `... olddefconfig || yes "" | make oldconfig ...`。QSDK 树有多处 Kconfig 递归依赖，
+  一旦走到 `yes "" | oldconfig`，它对每个可见但无值的提问**默认回车=n**，于是无默认值的
+  HIGHMEM/HIGHPTE 被打回 n；default y 的 PLTS 幸存——精准对应「PLTS 在、HIGHMEM 没了」。
+  最终 `make zImage ...` 的 syncconfig 消费的就是这份被改坏的配置。
+- 另一个确定性隐患：generic/config-5.4 第 6007 行有 `CONFIG_VMSPLIT_3G=y`，而 kconfig.pl 的
+  m+ 规则是「旧值 y、新值 undef（`# ... is not set`）时跳过」，子目标写的
+  `# CONFIG_VMSPLIT_3G is not set` 在纯合并阶段盖不掉它，合并结果 `VMSPLIT_2G=y` 与
+  `VMSPLIT_3G=y` **双 y**，构成非法 choice，会让 kconfig 重算整个内存 split 菜单。
+
+### 35.4 修法：配置阶段强制钉死内存符号，且不再用 `yes ""` 回退
+
+- 新增 `overlay/scripts/force-kernel-memory-config.sh`（随 overlay 铺到目标树 `scripts/`）：
+  在原 olddefconfig **之后**、编译之前，删除 HIGHMEM/HIGHPTE/BOUNCE/ARM_DMA_MEM_BUFFERABLE/
+  VMSPLIT_2G/VMSPLIT_3G(_OPT)/VMSPLIT_1G 的所有现有行 → 追加权威取值（2G 唯一、3G 系列关）
+  → **只跑非交互 olddefconfig（绝不回退 `yes "" | oldconfig`）** → 就地断言最终 `.config`，
+  失败即中止。只在 `--subtarget ipq60xx_32` 时生效，幂等。
+- `scripts/patch-kernel-config-stage.sh`：注入块去掉 `yes "" | oldconfig` 危险回退，改为
+  调上面的 force 脚本。
+- 子目标 `config-default`：补全 `# CONFIG_VMSPLIT_1G/3G/3G_OPT is not set`（与 friend_config 一致）。
+- `scripts/apply-overlays.sh`：铺入后检查清单加 `scripts/force-kernel-memory-config.sh`。
+
+### 35.5 门禁升级：从只看 .config 到看编译真正消费的 autoconf.h
+
+只校验 `$KD/.config` 会漏掉「.config 写着 y、syncconfig 编译态却是 n」这类偏差（本次真机即如此，
+旧门禁因此放行）。`scripts/verify-kernel-config.sh` 新增：
+
+- 读 `$KD/include/generated/autoconf.h`（zImage/modules 真正编译读取的文件），断言
+  `#define CONFIG_HIGHMEM 1`、`BOUNCE 1`、`ARM_MODULE_PLTS 1`，且无 `CONFIG_VMSPLIT_3G 1`；
+- 最终 `.config` 的 VMSPLIT choice 唯一性：`VMSPLIT_2G=y` 恰好 1 行、`VMSPLIT_3G=y` 0 行。
+
+### 35.6 重编刷机判据（串口）
+
+- 启动行不再是 `0K highmem`，应能看到非 0 的 highmem 计数，且 zone 列表出现 **HighMem zone**；
+- NSS 固件拷贝后正常 probe，不再 `paging request ... *pgd=00000000`、不再 panic；
+- 之后进入 `cnss2`/`qca-wifi` 起 radio 的验证（第 34.6 节后半）。

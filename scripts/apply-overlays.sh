@@ -100,6 +100,7 @@ if [ "$DRY_RUN" = "0" ]; then
 		check_one "target/linux/ipq60xx/image/ubinize-ipq60xx_32.cfg"
 		check_one "target/linux/ipq60xx/image/Makefile"
 		check_one "scripts/mkits.sh"
+		check_one "scripts/force-kernel-memory-config.sh"
 		check_one "qca/src/linux-5.4/arch/arm/boot/dts/ipq6018-ax5.dts"
 		check_one "qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts"
 		check_one "qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi"

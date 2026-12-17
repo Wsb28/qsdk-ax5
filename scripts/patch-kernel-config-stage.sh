@@ -14,12 +14,17 @@
 #   对比：同一棵树的**工具链内核头**构建走的是 `yes '' | make oldconfig`，
 #   所以它从不在 NEW 符号上翻车。本脚本就是给目标内核补上等价的一步。
 #
-# 做法：
+# 做法（两步）：
 #   在 Kernel/Configure/Default 的 vermagic 计算之前，定点插入
-#       $(KERNEL_MAKE) olddefconfig   （失败则回退 yes "" | $(KERNEL_MAKE) oldconfig）
-#   olddefconfig 非交互、把 NEW 符号按 Kconfig 默认值补齐、**不改动已显式赋值的符号**，
-#   因此本文件与上游配置里的取值全部保留。插入位置在 `.config` 已由 .config.set
-#   复制就位之后、headers_install 之后、vermagic 之前。
+#     1) $(KERNEL_MAKE) olddefconfig
+#        —— 非交互、把 NEW 符号按 Kconfig 默认值补齐、**不改动已显式赋值的符号**。
+#        —— 【禁止】回退到 `yes "" | oldconfig`：那条路会对每个可见但无值的提问默认
+#           回车=n，而 arch/arm/Kconfig 里 HIGHMEM 没有 default（默认即 n），会被打回 n，
+#           最终编出 0K highmem 内核（2026-12-17 真机实证，见 docs/troubleshooting.md 第 35 节）。
+#     2) bash $(SCRIPT_DIR)/force-kernel-memory-config.sh ...
+#        —— 32 位 ipq60xx_32 专属：在 olddefconfig 之后强制钉死 HIGHMEM/HIGHPTE/BOUNCE/
+#           ARM_DMA_MEM_BUFFERABLE/VMSPLIT_2G、清掉 VMSPLIT_3G 等，再落定并就地断言。
+#   插入位置在 `.config` 已由 .config.set 复制就位之后、headers_install 之后、vermagic 之前。
 #
 # 纪律：
 #   - 定点：只认 Kernel/Configure/Default 里那一行独特的 vermagic 语句作锚点；
@@ -91,9 +96,17 @@ trap 'rm -f "$INS" "$INS.out"' EXIT
 {
 	printf '\t# %s（本段由 scripts/patch-kernel-config-stage.sh 定点插入，请勿手改）\n' "$MARK"
 	printf '\t# QSDK 私有内核符号在通用/目标配置里没有条目，内核 syncconfig 会 (NEW) aborted；\n'
-	printf '\t# 此处按 Kconfig 默认值补齐，等价工具链内核的 yes "" | make oldconfig。\n'
+	printf '\t# 此处用非交互 olddefconfig 按 Kconfig 默认值补齐（禁止交互 oldconfig 默认回车，\n'
+	printf '\t# 那会把无默认值的 HIGHMEM 打回 n，详见 docs/troubleshooting.md 第 35 节）。\n'
 	printf '\t@echo "[qsdk-ax5] 内核配置：自动落定未定义（NEW）符号"\n'
-	printf '\t@$(KERNEL_MAKE) olddefconfig >/dev/null 2>&1 || yes "" | $(KERNEL_MAKE) oldconfig >/dev/null 2>&1 || true\n'
+	# 先跑一次非交互落定（仅补 NEW 符号）。绝不把 `yes "" | oldconfig` 当兜底：
+	# 那条路会对每个无默认值的可见提问默认回车=n，正是 CONFIG_HIGHMEM（无 default）
+	# 被打掉、而 CONFIG_ARM_MODULE_PLTS（default y）幸存、最终编出 0K highmem 内核的根因。
+	printf '\t@$(KERNEL_MAKE) olddefconfig >/dev/null 2>&1 || true\n'
+	# 再由独立脚本把 32 位 256MB 内存档关键符号（HIGHMEM/HIGHPTE/BOUNCE/
+	# ARM_DMA_MEM_BUFFERABLE/VMSPLIT_2G，关 VMSPLIT_3G 等）强制钉死并就地断言，
+	# 内部只跑 olddefconfig、不回退交互 oldconfig。失败即中止，杜绝 0K highmem 内核流出。
+	printf '\t@bash $(SCRIPT_DIR)/force-kernel-memory-config.sh --kernel-dir "$(LINUX_DIR)" --subtarget "$(SUBTARGET)" --arch arm\n'
 } > "$INS"
 
 OUT="$INS.out"

@@ -188,6 +188,53 @@ echo "== 32 位模块远跳转 PLT（模块 relocation 28 out of range 修复）
 # 必须由本仓子目标 config-default 打开。详见 docs/troubleshooting.md 第 34 节。
 check_on  ARM_MODULE_PLTS    "32 位模块远跳转 PLT 跳板；不开则大批 .ko relocation 28 out of range、54 个模块加载失败、NSS/无线全挂"
 
+echo "== 编译态校验：autoconf.h（zImage/modules 真正消费的最终配置，2026-12-17 0K highmem 漏检修复） =="
+# 背景：只看 $KD/.config 会漏一类致命偏差——.config 里 CONFIG_HIGHMEM=y 是对的，但内核
+# kconfig 在 syncconfig/olddefconfig 落定时，因 HIGHMEM 无 default、且注入阶段一旦走到
+# `yes "" | oldconfig`（每个无默认提问默认 n）就会把它打回 n；真正编译读的是
+# include/generated/autoconf.h。2026-12-17 真机实证：.config 看似正确、PLTS(default y)
+# 幸存、relocation 全消，但 HIGHMEM 被编译态关成 n -> 启动 0K highmem、无 HighMem zone、
+# NSS 拷完固件 dma_map_page 访问尾区页 panic。force-kernel-memory-config.sh 在配置阶段
+# 已强制钉死；这里再对编译产物 autoconf.h 复核，确保“门禁看的”和“编进去的”一致。
+AH="$KD/include/generated/autoconf.h"
+if [ -f "$AH" ]; then
+	ah_on() {
+		if grep -qxE "#define CONFIG_$1 1" "$AH"; then
+			printf '  [OK]   autoconf.h: CONFIG_%s=1（编译态已开）\n' "$1"
+		else
+			printf '  [FAIL] autoconf.h 缺 #define CONFIG_%s 1：.config 可能写了 y，但编译态被 kconfig 关成 n（会编出 0K highmem 内核） %s\n' "$1" "$2"
+			FAIL=1
+		fi
+	}
+	ah_off() {
+		if grep -qxE "#define CONFIG_$1 1" "$AH"; then
+			printf '  [FAIL] autoconf.h 仍 #define CONFIG_%s 1：编译态没被关掉 %s\n' "$1" "$2"
+			FAIL=1
+		else
+			printf '  [OK]   autoconf.h: CONFIG_%s 未定义（编译态已关）\n' "$1"
+		fi
+	}
+	ah_on HIGHMEM        "NSS 尾区页需要高内存+弹跳；详见 docs/troubleshooting.md 第 32/34/35 节"
+	ah_on BOUNCE         "HIGHMEM 的 DMA 回弹配套"
+	ah_on ARM_MODULE_PLTS "模块远跳转 PLT"
+	ah_off VMSPLIT_3G    "choice 必须唯一落在 VMSPLIT_2G"
+else
+	printf '  [skip] 未生成 include/generated/autoconf.h（内核还没编到 syncconfig；本项在完整编译后才有意义）\n'
+fi
+
+echo "== VMSPLIT choice 唯一性（generic 的 3G=y 在 m+ 合并下无法被子目标 not set 覆盖） =="
+# kconfig.pl 'm+' 合并规则：旧值为 y、新值为 undef（# is not set）时跳过，于是 generic 的
+# CONFIG_VMSPLIT_3G=y 会和子目标的 CONFIG_VMSPLIT_2G=y 同时留下，构成非法 choice。
+# force-kernel-memory-config.sh 已在配置阶段删掉 VMSPLIT_3G；这里在最终 .config 上复核。
+n2g="$(grep -cxE 'CONFIG_VMSPLIT_2G=y' "$KD/.config" || true)"
+n3g="$(grep -cxE 'CONFIG_VMSPLIT_3G=y' "$KD/.config" || true)"
+if [ "$n2g" -eq 1 ] && [ "$n3g" -eq 0 ]; then
+	printf '  [OK]   choice 唯一：VMSPLIT_2G=y（1 行），VMSPLIT_3G 关闭\n'
+else
+	printf '  [FAIL] VMSPLIT choice 非唯一：VMSPLIT_2G=y 行数=%s，VMSPLIT_3G=y 行数=%s（应 1/0）\n' "$n2g" "$n3g"
+	FAIL=1
+fi
+
 echo "== 32 位串口 console（ttyMSM0，BLSP1 UART3 / qcom,msm-uartdm） =="
 # 这些符号由 target/linux/ipq60xx/config-5.4 与 generic/config-5.4 提供，本仓不重复写。
 # 注意：不要校验 CONFIG_VT —— 通用配置是 # CONFIG_VT is not set，串口 console 并不需要

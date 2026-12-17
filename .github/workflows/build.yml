@@ -123,9 +123,20 @@ jobs:
       - name: 关键脚本齐全
         run: |
           set -e
-          for f in scripts/patch-vendor-tree.sh scripts/patch-kernel-config-stage.sh scripts/verify-kernel-config.sh scripts/check-dts-order.py; do
+          for f in scripts/patch-vendor-tree.sh scripts/patch-kernel-config-stage.sh scripts/verify-kernel-config.sh scripts/force-kernel-memory-config.sh scripts/check-dts-order.py; do
             test -f "$f" || { echo "缺失：$f"; exit 1; }
+            case "$f" in *.sh) bash -n "$f" || exit 1 ;; esac
           done
+          # force 脚本必须随 overlay 铺到目标树 scripts/，注入块才能用 $(SCRIPT_DIR) 调到
+          test -f overlay/scripts/force-kernel-memory-config.sh || { echo "缺失：overlay/scripts/force-kernel-memory-config.sh"; exit 1; }
+          # 注入块必须真正调用 force 脚本，且实际插入的 recipe 命令不得再回退到
+          # `yes "" | oldconfig`（会把无默认值的 CONFIG_HIGHMEM 默认成 n，编出 0K highmem）。
+          grep -q 'force-kernel-memory-config.sh' scripts/patch-kernel-config-stage.sh || { echo "patch-kernel-config-stage.sh 未接 force-kernel-memory-config.sh"; exit 1; }
+          # 只检查 printf 生成的“命令行”（行内含 KERNEL_MAKE oldconfig），排除说明性注释；
+          # 危险形态是命令里出现 yes "" 管道。
+          if grep -E "printf .*KERNEL_MAKE.*oldconfig" scripts/patch-kernel-config-stage.sh | grep -qE 'yes[[:space:]]+""'; then
+            echo "注入的 oldconfig 命令仍以 yes \"\" 兜底：会把无默认值的 CONFIG_HIGHMEM 默认成 n，编出 0K highmem 内核"; exit 1
+          fi
 
       - name: SMEM 分区解析器登记已接线（防「只铺源文件不登记」与符号/compatible 写错）
         run: |

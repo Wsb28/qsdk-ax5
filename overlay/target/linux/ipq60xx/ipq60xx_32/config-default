@@ -1,8 +1,15 @@
 CONFIG_ARCH_IPQ6018=y
 CONFIG_ARCH_MMAP_RND_BITS=8
 # CONFIG_USB_QCOM_DIAG_BRIDGE is not set
+# Memory split 必须唯一落在 2G/2G（与 friend_config.txt 第 414-418 行一致）。
+# 注意：generic/config-5.4 第 6007 行有 CONFIG_VMSPLIT_3G=y，而 kconfig.pl 的 m+ 合并
+# 规则「旧值 y、新值 undef 时跳过」使这里的 `# VMSPLIT_3G is not set` 在纯合并阶段盖不掉
+# 它，会形成 2G/3G 双 y 的非法 choice。故四个非 2G 选项全部显式 not set，并由
+# scripts/force-kernel-memory-config.sh 在配置阶段再次强制删除 3G 行兜底。
 CONFIG_VMSPLIT_2G=y
+# CONFIG_VMSPLIT_1G is not set
 # CONFIG_VMSPLIT_3G is not set
+# CONFIG_VMSPLIT_3G_OPT is not set
 #
 # ARM_MODULE_PLTS：32 位内核模块远跳转（PLT 跳板）开关。**基线子目标 config-default
 #   第 114 行显式写的是 `# CONFIG_ARM_MODULE_PLTS is not set`，generic/config-5.4
