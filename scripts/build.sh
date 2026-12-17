@@ -256,6 +256,22 @@ case "$(basename "${CONFIG_FILE:-}")" in
 				die "阶段二必须在主配置层关闭 CONFIG_KERNEL_${_off}（# ... is not set）：CONFIG_KERNEL_CRASH_DUMP 默认 y 且 select KERNEL_KEXEC，被带开后会改 crashkernel 预留、挤占 2G/2G 恒等映射窗口。请检查 configs/diffconfig-stage2"
 			fi
 			done
+		# 设备树列表必须已收窄：32 位构建的 KERNELNAME 含 dtbs（基线
+		# target/linux/ipq60xx/Makefile：`KERNELNAME:=zImage Image dtbs`），内核会对
+		# dts/Makefile 里 CONFIG_ARCH_QCOM 的列表**全量**编 dtb。基线 else 支列了
+		# ipq5018/5332/6018/8074/9574 全部板卡，其中 ipq8074-hk10.c2.dtb 把 qcn9000
+		# 预留区 label 包在 `#if !defined(__IPQ_MEM_PROFILE_256_MB__)` 里；内存档落定
+		# 256 后这些 label 不落地 -> dtc "Reference to non-existent node or label
+		# qcn9000_pcie0" -> dtbs FATAL -> target/linux/install Error 2 -> world 失败。
+		# 详见 docs/troubleshooting.md 第 33 节。
+		_dts_mk="$(find "$TREE/qca/src" -maxdepth 6 -path '*arch/arm/boot/dts/Makefile' -print -quit 2>/dev/null || true)"
+		if [ -z "$_dts_mk" ] || [ ! -f "$_dts_mk" ]; then
+			die "找不到内核树的 arch/arm/boot/dts/Makefile（基线结构变了？）"
+		fi
+		if grep -q "ipq8074" "$_dts_mk"; then
+			die "内核设备树列表未收窄（仍含 ipq8074 条目）：32 位会全量编 dtbs，256 内存档下 ipq8074-hk10.c2.dtb 必然 dtc fatal。请先跑 scripts/patch-vendor-tree.sh。"
+		fi
+		log "阶段二设备树列表校验通过：QCOM 列表已收窄，全量 dtbs 不会编到 ipq8074 板"
 		log "阶段二内存档校验通过：主配置层已落定 IPQ_MEM_PROFILE=256 / ARCH_IPQ256M=y，且已关闭 KEXEC/CRASH_DUMP"
 		log "阶段二 NSS 提供者校验通过：ssdk / dp 由默认基线内编，drv 由承载包 v17 配套预编译件提供（与 qca-wifi wifili ABI 同源）"
 		;;

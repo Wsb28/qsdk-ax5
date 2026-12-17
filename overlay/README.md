@@ -66,6 +66,14 @@ GitHub 网页上传或某些检出方式会丢可执行位，早前用 `[ -x ...
 与其 `else`），`ipq6018-*` 条目在 `else` 大块里，而本基线该 profile 未开（见
 `target/linux/ipq60xx/config-5.4`），因此登记落在生效的那一份上。
 
+同一份列表还会被 32 位构建**全量**编译（基线 `target/linux/ipq60xx/Makefile` 的
+`KERNELNAME:=zImage Image dtbs`），而 `else` 支里列着 ipq5018 / ipq5332 / ipq8074 / ipq9574
+等与本机无关的板子。其中 ipq8074-hk10.c2.dtb 把 qcn9000 预留区 label 整段包在
+`#if !defined(__IPQ_MEM_PROFILE_256_MB__)` 里，本仓把内存档落定 256 后这些 label 不落地，
+dtc 直接报 `Reference to non-existent node or label "qcn9000_pcie0"`、`dtbs` 目标 FATAL。
+为此 `scripts/patch-vendor-tree.sh` 在同一趟里把该列表**收窄成单条 `ipq6018-ax5.dtb`**
+（幂等、可 `--dry-run`），只编译本机这一张（详见 `docs/troubleshooting.md` 第 33 节）。
+
 ## 内核配置阶段的定点注入（`scripts/patch-kernel-config-stage.sh`）
 
 与设备树登记同理，`include/kernel-defaults.mk` 里的 `Kernel/Configure/Default` 也需要加一行——它

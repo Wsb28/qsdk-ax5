@@ -274,11 +274,22 @@ if [ -z "$MK" ]; then
 	printf '  [FAIL] 找不到内核树的 arch/arm/boot/dts/Makefile\n'
 	FAIL=1
 else
-	if grep -qE "^[[:space:]]*ipq6018-ax5\.dtb[[:space:]]*\\\\[[:space:]]*$" "$MK"; then
+	# AX5 条目：带续行符（在列表中间）或不带（收窄后它是列表末项）都算已登记。
+	if grep -qE "^[[:space:]]*ipq6018-ax5\.dtb[[:space:]]*(\\\\[[:space:]]*)?$" "$MK"; then
 		printf '  [OK]   %s 已登记 ipq6018-ax5.dtb\n' "${MK#"$TREE"/}"
 	else
 		printf '  [FAIL] %s 未登记 ipq6018-ax5.dtb（跑 scripts/patch-vendor-tree.sh）\n' "${MK#"$TREE"/}"
 		FAIL=1
+	fi
+	# QCOM 列表必须已收窄：32 位 KERNELNAME 含 dtbs，内核会把该列表**全量**编译；
+	# ipq8074-hk10.c2.dtb 等把 qcn9000 预留区 label 包在 `#if !defined(__IPQ_MEM_PROFILE_256_MB__)`
+	# 里，内存档落定 256 后 label 不落地 -> dtc fatal -> target/linux/install Error 2。
+	# 详见 docs/troubleshooting.md 第 33 节。
+	if grep -q "ipq8074" "$MK"; then
+		printf '  [FAIL] %s 的 QCOM 列表未收窄（仍含 ipq8074 条目）：256 内存档下全量 dtbs 必 fatal（跑 scripts/patch-vendor-tree.sh）\n' "${MK#"$TREE"/}"
+		FAIL=1
+	else
+		printf '  [OK]   %s 的 QCOM 列表已收窄（无 ipq8074 条目）\n' "${MK#"$TREE"/}"
 	fi
 	for f in \
 		"arch/arm/boot/dts/ipq6018-ax5.dts" \

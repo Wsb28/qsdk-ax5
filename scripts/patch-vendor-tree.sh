@@ -20,6 +20,11 @@
 #      32 位构建的 KERNELNAME 含 dtbs，设备树由内核按该列表编进 DTS_DIR
 #      （= arch/arm/boot/dts），镜像配方再从 DTS_DIR 取 dtb；不登记就没有 AX5 的 dtb。
 #
+#   1b) 收窄 QCOM 设备树列表：同一份 dts/Makefile 里，CONFIG_ARCH_QCOM 的普通档
+#      列表被基线列了 ipq5018/5332/6018/8074/9574 全部板卡；32 位 KERNELNAME 含
+#      dtbs，会全量编它们，256 内存档下 ipq8074-hk10.c2.dtb 必 fatal（第 33 节）。
+#      收窄成单条 ipq6018-ax5.dtb，只编本机这一张。
+#
 #   2) SMEM 分区解析器：把 overlay 铺进来的
 #      drivers/mtd/parsers/qcom_smem_part.c 接进内核树的
 #      drivers/mtd/parsers/{Kconfig,Makefile}（符号 CONFIG_MTD_QCOM_SMEM_PARTS）。
@@ -179,6 +184,108 @@ register_ax5_dtb() {
 	log "已登记 ${DTB_NAME}.dtb"
 	echo "---- dts/Makefile 改动预览 ----" >&2
 	diff -u "$BEFORE" "$MK" >&2 || true
+}
+
+# ============================================================
+# 任务 1b：收窄 QCOM 设备树列表（32 位只编本机这一张 dtb）
+# ============================================================
+# 为什么：arch/arm/boot/dts/Makefile 里 CONFIG_ARCH_QCOM 的列表被
+#   ifeq ($(CONFIG_IPQ_FLASH_16M_PROFILE),y) / else 分成两支，本仓走 else（普通档）。
+#   基线在 else 支把 ipq5018 / ipq5332 / ipq6018 / ipq8074 / ipq9574 的全部板卡都列进去，
+#   而 32 位构建的 KERNELNAME 含 dtbs（基线 target/linux/ipq60xx/Makefile 第 12 行
+#   `KERNELNAME:=zImage Image dtbs`），内核对这个列表是**全量**编译。
+#   其中 ipq8074-hk10.c2.dtb 把 qcn9000 预留区 label 整段包在
+#   `#if !defined(__IPQ_MEM_PROFILE_256_MB__)`（该 dts 第 47-165 行）里，而本仓必须把
+#   内存档落定成 256（否则 NSS SDMA 环必崩，见第 31/32 节）；256 档下这些 label 不落地，
+#   dtc 直接报 `Reference to non-existent node or label "qcn9000_pcie0"` -> `dtbs` FATAL
+#   -> `target/linux/install` Error 2 -> world 失败（2026-12-17 CI 实证，见第 33 节）。
+#   本机只需要 ipq6018-ax5.dtb，故把 else 支列表收窄成单条；等号右端仍挂在
+#   dtb-$(CONFIG_ARCH_QCOM) 下，编译条件与其余 ipq6018 设备树保持一致。
+narrow_qcom_dtb_list() {
+	local PYN="$TMPDIR_P/narrow-qcom-dtb.py"
+	local OUT="$TMPDIR_P/narrow-qcom-dtb.mk"
+	local R
+	cat > "$PYN" <<'PYN_EOF'
+import sys
+
+mk, name, out = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(mk, encoding="utf-8") as fh:
+    lines = fh.read().split("\n")
+
+HEAD = "dtb-$(CONFIG_ARCH_QCOM) += \\"
+
+
+def strip(l):
+    # 两侧空白都要去：列表条目行带 TAB 缩进，只 rstrip 会让幂等比较失配。
+    l = l.strip()
+    if l.endswith("\\"):
+        l = l[:-1].rstrip()
+    return l
+
+
+# 只认「上一行是 else」的那份块头：16M 档那一份的上一行是 ifeq，天然被排除。
+hdrs = [i for i, l in enumerate(lines)
+        if l.rstrip() == HEAD and i > 0 and lines[i - 1].strip() == "else"]
+assert len(hdrs) == 1, "else 支的 QCOM 块头应恰好 1 处，实得 %d" % len(hdrs)
+h = hdrs[0]
+
+j = h + 1
+while j < len(lines) and lines[j].rstrip().endswith("\\"):
+    j += 1
+assert j < len(lines), "QCOM 列表没有终止（整份文件都以续行符收尾？）"
+assert strip(lines[j]).endswith(".dtb"), "QCOM 列表末项不是 .dtb 条目：%r" % lines[j]
+
+if strip(lines[h + 1]) == name + ".dtb" and lines[j + 1].strip() == "endif":
+    sys.stdout.write("ALREADY\n")
+    sys.exit(0)
+
+keep = lines[:h + 1] + ["\t" + name + ".dtb"] + lines[j + 1:]
+out_txt = "\n".join(keep)
+blk = keep[h:len(keep) - (len(lines) - j - 1)]
+assert not any("ipq8074" in x or "ipq5018" in x or "ipq5332" in x for x in blk), \
+    "收窄后的 QCOM 块仍含非目标条目"
+assert out_txt.count(name + ".dtb") == 1, "%s.dtb 出现 %d 次" % (name, out_txt.count(name + ".dtb"))
+
+with open(out, "w", encoding="utf-8") as fh:
+    fh.write(out_txt)
+sys.stdout.write("NARROWED\n")
+PYN_EOF
+
+	R="$(python3 "$PYN" "$MK" "$DTB_NAME" "$OUT")" || die "收窄 QCOM 设备树列表失败（python 断言未通过）"
+	case "$R" in
+	ALREADY)
+		log "QCOM 设备树列表已收窄（只含 ${DTB_NAME}.dtb），跳过"
+		return 0
+		;;
+	NARROWED)
+		;;
+	*)
+		die "收窄 QCOM 设备树列表返回未知结果：$R"
+		;;
+	esac
+
+	if [ "$DRY_RUN" = "1" ]; then
+		log "dry-run：将把 QCOM 列表收窄为单条 ${DTB_NAME}.dtb，跳过落盘"
+		diff -u "$MK" "$OUT" >&2 || true
+		return 0
+	fi
+
+	# --- 落盘前自检 ---
+	[ "$(line_count "$OUT")" -lt "$(line_count "$MK")" ] \
+		|| die "收窄后行数没有减少，已放弃改动"
+	[ "$(grep -c "${DTB_NAME}.dtb" "$OUT")" -eq 1 ] \
+		|| die "收窄后 ${DTB_NAME}.dtb 出现次数不为 1，已放弃改动"
+	[ "$(grep -c "ipq8074" "$OUT")" -eq 0 ] \
+		|| die "收窄后仍含 ipq8074 条目，已放弃改动"
+	grep -qE "^[[:space:]]+${DTB_NAME}\.dtb[[:space:]]*$" "$OUT" \
+		|| die "收窄后找不到独立的 ${DTB_NAME}.dtb 条目（应作为列表末项、不带续行符），已放弃改动"
+	grep -qE "^endif$" "$OUT" \
+		|| die "收窄后 endif 结构丢失，已放弃改动"
+
+	cat "$OUT" > "$MK"
+	log "已收窄 QCOM 设备树列表（只编 ${DTB_NAME}.dtb）"
+	echo "---- dts/Makefile 收窄后 QCOM 列表 ----" >&2
+	grep -n -A1 'dtb-[$][(]CONFIG_ARCH_QCOM' "$MK" >&2 || true
 }
 
 # ============================================================
@@ -416,6 +523,7 @@ adapt_host_cflags_for_runner_gcc() {
 }
 
 register_ax5_dtb
+narrow_qcom_dtb_list
 register_smem_parser
 export_pcie_link_symbols
 adapt_host_cflags_for_runner_gcc

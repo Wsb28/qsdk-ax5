@@ -2035,3 +2035,84 @@ $(SCRIPT_DIR)/kconfig.pl 'm+' '+' $(LINUX_DIR)/.config.target /dev/null $(LINUX_
 
 - CI：`== 32 位 256MB 内存档 ==` 段九项应全 `[OK]`，`build.sh` 阶段二的「主配置层已落定 / 已关闭」日志出现；
 - 串口：启动行 `highmem` 非 0、`set sdma ...` 之后不再 panic，随后进入 wifili 注册与出 wlan 接口链路。
+
+
+## 33. 阶段二·第十六轮：内存档一落定，`dtbs` 就编到基线自带的 ipq8074 板 —— 与本机无关的 dtb 卡死 world（2026-12-17）
+
+### 33.1 现象（CI 全量构建 STAGE=2，最终 `exit code 1`）
+
+前段全部正常（feeds、配置、目标确认、阶段二内存档与 NSS 校验全过）。进内核构建后停在 `dtbs`：
+
+```
+  DTC     arch/arm/boot/dts/ipq8074-hk10.c2.dtb
+./scripts/dtc/include-prefixes/arm64/qcom/ipq8074-hk10.c2.dts:947.16-956.4: ERROR (phandle_references): /soc/pci@20000000/pcie0_rp/wifi@0: Reference to non-existent node or label "qcn9000_pcie0"
+./scripts/dtc/include-prefixes/arm64/qcom/ipq8074-hk10.c2.dts:976.16-985.4: ERROR (phandle_references): /soc/pci@10000000/pcie1_rp/wifi@1: Reference to non-existent node or label "qcn9000_pcie1"
+ERROR: Input tree has errors, aborting (use -f to force output)
+make[6]: *** [scripts/Makefile.lib:302: arch/arm/boot/dts/ipq8074-hk10.c2.dtb] Error 2
+make[5]: *** [Makefile:1277: dtbs] Error 2
+make[4]: *** [Makefile:41: .../linux-ipq60xx_ipq60xx_32/linux-5.4.213/.image] Error 2
+make[3]: *** [Makefile:13: install] Error 2
+make[2]: *** [target/Makefile:25: target/linux/install] Error 2
+make[1]: *** [target/Makefile:19: .../staging_dir/.../stamp/.target_install] Error 2
+make: *** [include/toplevel.mk:254: world] Error 2
+```
+
+注意紧挨着它的上一张同族 dtb `arch/arm/boot/dts/ipq8074-hk10.dtb`（**不带 `.c2`**）是**编过的**
+（只有 `reg_format` 一类 Warning），所以不是「ipq8074 全族都编不出」，而是只有 `.c2` 变体撞上。
+
+### 33.2 为什么本机会去编 ipq8074：`KERNELNAME` 里的 `dtbs`
+
+- 基线 `target/linux/ipq60xx/Makefile` 第 12 行：`KERNELNAME:=zImage Image dtbs`。
+  32 位构建同样带 `dtbs`，而 `dtbs` 编的是 `arch/arm/boot/dts/Makefile` 里**当前生效**的整份列表。
+- 该文件里 `CONFIG_ARCH_QCOM` 的列表被拆成两支：`ifeq ($(CONFIG_IPQ_FLASH_16M_PROFILE),y)` 一支很小，
+  `else` 一支是**大列表**（ipq5018 / ipq5332 / ipq6018 / ipq8074 / ipq9574 等近百张 dtb）。
+- 本仓 `# CONFIG_IPQ_FLASH_16M_PROFILE is not set`，走的是大列表；`ipq6018-ax5.dtb` 是基线自带条目，
+  本仓 `patch-vendor-tree.sh` 登记时只是确认它已在列表内。
+
+### 33.3 直接原因：qcn9000 预留区 label 的定义段被 256 内存档宏整段排除
+
+`ipq8074-hk10.c2.dts` 里 `qcn9000_pcie0` / `qcn9000_pcie1` 两个 label 的定义段被外层
+`#if !defined(__IPQ_MEM_PROFILE_256_MB__)` 包住；而 `&pcie0_rp` / `&pcie1_rp` 的
+**非 `__CNSS2__` 分支**（报错定位的第 947、976 行处）无条件引用这两个 label。
+256 档宏一旦生效，定义段被跳过 ⇒ 引用落空 ⇒ dtc 在 `phandle_references` 阶段直接 FATAL。
+
+### 33.4 为什么上一轮能过、这一轮才炸：宏是上一轮才真正落定的
+
+内核树 `scripts/Makefile.lib` 里，dtc 的预处理参数按内存档加 `-D`：
+
+```
+ifeq ($(CONFIG_IPQ_MEM_PROFILE),256)
+dtc_cpp_flags += -D __IPQ_MEM_PROFILE_256_MB__
+else ifeq ($(CONFIG_IPQ_FLASH_16M_PROFILE),y)
+dtc_cpp_flags += -D __IPQ_MEM_PROFILE_256_MB__
+else ifeq ($(CONFIG_IPQ_MEM_PROFILE),512)
+dtc_cpp_flags += -D __IPQ_MEM_PROFILE_512_MB__
+endif
+```
+
+- 第 32 节之前：`CONFIG_IPQ_MEM_PROFILE` 被顶层 `.config` 压成 `0`，**没有** 256 宏 ⇒
+  这批 dtb 反而「编得过」（label 有定义），阻塞被掩盖；
+- 第 32 节把 256 真正落到主配置层后：宏生效 ⇒ 基线自带、与本机无关的 `.c2` 变体立刻编不出来。
+
+也就是说该阻塞自换基线起一直潜伏，只是被「内存档没落定」挡住没露头。
+
+### 33.5 修法：把 QCOM 列表收窄成单条 AX5
+
+`scripts/patch-vendor-tree.sh` 新增任务 1b `narrow_qcom_dtb_list()`：
+
+- 只认「紧邻上一行是 `else`」的那份 `dtb-$(CONFIG_ARCH_QCOM) +=` 块，天然避开 16M 档那一份；
+- 把该列表整段替换为单条 `ipq6018-ax5.dtb`（作列表末项、不带续行符），`endif` 结构原样保留；
+- 落盘前四条自检：行数必须减少、`ipq6018-ax5.dtb` 恰好 1 次、全文不得再有 `ipq8074`、
+  必须存在一条独立 `ipq6018-ax5.dtb` 行且 `endif` 仍在；
+- 幂等（已是单条即跳过）、支持 `--dry-run` 只打印预览。
+
+### 33.6 门禁：校验脚本与构建脚本各一道
+
+- `scripts/verify-kernel-config.sh` 的「设备树登记」段：AX5 条目断言兼容「带/不带续行符」两种形态；
+  新增「QCOM 列表已收窄（无 ipq8074 条目）」断言；
+- `scripts/build.sh` 阶段二硬校验新增一项：内核 dts Makefile 不得含 `ipq8074` 条目，配置阶段即失败。
+
+### 33.7 判据
+
+- CI「设备树登记」段出现 `[OK] ... QCOM 列表已收窄（无 ipq8074 条目）`，构建不再停在 `dtbs` 的 `Error 2`；
+- 越过 `target/linux/install` 后，FIT 段应能取到 `fit-ax5-nand.itb`（而非 `[skip]`）。
