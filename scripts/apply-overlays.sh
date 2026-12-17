@@ -145,7 +145,7 @@ if [ "$DRY_RUN" = "0" ]; then
 			./lib/firmware/IPQ6018/q6_fw.mdt ./lib/firmware/IPQ6018/caldata.bin \
 			./lib/firmware/qca-nss0.bin ./lib/firmware/qca-nss0-retail.bin \
 			./usr/sbin/cfg80211tool ./lib/wifi/qcawifi.sh; do
-			printf '%s\n' "$_tar_list" | grep -qxF "$_want" \
+			grep -qxF "$_want" <<<"$_tar_list" \
 				|| die "rootfs.tgz 内缺少 $_want（包被换过？）"
 		done
 		log "nwrt-wifi 整包校验通过：sha256 匹配，.ko / 固件 / 用户态工具均在位"

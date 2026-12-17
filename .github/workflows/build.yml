@@ -87,6 +87,9 @@ jobs:
           want="9d53806733e1b8cf7f8abd86cf8deb8330c136b5a549bc29b391985d3032e894"
           got="$(sha256sum "$f" | awk '{print $1}')"
           [ "$got" = "$want" ] || { echo "rootfs.tgz 校验失败：期望 $want，实际 $got"; exit 1; }
+          # 先整份收进变量再匹配：GitHub Actions 默认 shell 带 pipefail，
+          # `tar -tzf ... | grep -q` 会因 grep -q 提前退出把 tar 打成 SIGPIPE 而误判缺件。
+          list="$(tar -tzf "$f")"
           for w in ./lib/modules/5.4.213/qca_ol.ko ./lib/modules/5.4.213/umac.ko \
                    ./lib/modules/5.4.213/wifi_3_0.ko \
                    ./lib/modules/5.4.213/qca-nss-drv.ko \
@@ -94,7 +97,7 @@ jobs:
                    ./lib/firmware/IPQ6018/caldata.bin \
                    ./lib/firmware/qca-nss0.bin ./lib/firmware/qca-nss0-retail.bin \
                    ./usr/sbin/cfg80211tool ./lib/wifi/qcawifi.sh ; do
-            tar -tzf "$f" | grep -qxF "$w" || { echo "rootfs.tgz 内缺少 $w"; exit 1; }
+            if ! grep -qxF "$w" <<<"$list"; then echo "rootfs.tgz 内缺少 $w"; exit 1; fi
           done
           echo "nwrt-wifi 整包校验通过（sha256 与内容抽样均匹配）"
 

@@ -1826,3 +1826,56 @@ make[2]: *** [package/Makefile:68: package/install] Error 255
 - 后备的后备：若包内 v17 drv 与现编 dp 在运行期仍有数据结构层面的不匹配（注册成功但收发异常），
   再把 `dp`（必要时连同 `ssdk`）也换回包内 v17 配套预编译件（本地 `_nssfix/trio` 三颗 sha 与
   v17 rootfs 一致，可整组回填）；那将回到第 26 节「承载包自带三件套 + 关内编」的形态。
+
+## 30. 阶段二·第十三轮：CI 门禁误杀 —— pipefail 下的 tar|grep -q 与 cd $TREE 后的相对路径（2026-12-17）
+
+### 30.1 现象（CI run 49872923393，`variant=ax5`、`stage=2`）
+
+- `build-full` 在 `build.sh` 校验段退出 1，末尾为：
+  `[build][ERROR] 承载包 overlay/package/network/services/nwrt-wifi/files/rootfs.tgz 内缺少
+  lib/modules/<ver>/qca-nss-drv.ko（v17 配套预编译件）；已关闭内编 drv，包内必须带这颗。`
+- 但仓内那份包**确实带这颗**：340 成员、sha256 `9d538067…`，`tar tzf` 里可见
+  `./lib/modules/5.4.213/qca-nss-drv.ko`。故这是**门禁误杀**，不是包缺件；本次构建一步未编、未出件。
+
+### 30.2 两个彼此独立的缺陷（只修一个仍会失败）
+
+1. **相对路径（本次 CI 的直接死因）**：`build.sh` 在参数解析后即 `cd "$TREE"`（源码树），
+   而该存在性断言写的是**仓库相对路径** `overlay/package/…/rootfs.tgz`；运行时 CWD 已是源码树，
+   该路径不存在 ⇒ `[ ! -f "$_drv_pkg" ]` 恒真 ⇒ 直接 die。修法：改用脚本头部已定义的
+   `$REPO_ROOT` 拼绝对路径。die 文案里的 `${_drv_pkg#"$REPO_ROOT/"}` 只做展示，报错串形状不变。
+2. **`set -o pipefail` + `tar tzf … | grep -q`**：`grep -q` 命中即退出，`tar` 写 stdout 被打断，
+   报 `tar: stdout: write error`、退出码 **2**；`pipefail` 把整条管道判为失败 ⇒ `! pipeline` 为真 ⇒
+   **仍判「缺件」**。修法：先把清单**整份收进变量**（`_drv_list="$(tar tzf "$_drv_pkg" 2>/dev/null || true)"`），
+   再用 here-string 匹配（`grep -q … <<<"$_drv_list"`）——与 `apply-overlays.sh` 同一写法。
+   实测：同一条判据在 `set -o pipefail` 下退出 2、在 `set +o pipefail` 下退出 0。
+
+### 30.3 为什么本地自检没抓到
+
+- 本地自检是在**仓库根**直接跑那条判据，路径成立，**绕过了缺陷 1**；
+- 那次用 `grep -c`（读全量、`tar` 正常退出）统计匹配，**绕过了缺陷 2**。
+- 教训：门禁的自检必须**复刻真实执行环境**——把 CWD 切到源码树、并带上 `pipefail` 再验。
+
+### 30.4 同类写法一并改造
+
+- `.github/workflows/build.yml` 的整包抽样（同为 `tar -tzf … | grep -qxF`）：改为循环前
+  `list="$(tar -tzf "$f")"`，循环体 `grep -qxF "$w" <<<"$list"`。Actions 的默认 shell 自带
+  `pipefail`，不改则 **push 阶段门禁同样会误杀**。
+- `scripts/apply-overlays.sh` 的 `printf … | grep -qxF`：统一改成 here-string（printf 单行输出
+  本无 SIGPIPE 风险，改是为消灭同形写法、避免将来踩坑）。
+- `scripts/verify-kernel-config.sh` 的 `printf … | grep -c .` **保留不动**：`grep -c` 读全量输入、
+  不提前退出，`tar`/`printf` 都能正常结束，无此问题。
+
+### 30.5 本地复刻验证（假源码树跑真 `build.sh`）
+
+- 造一棵假树（`scripts/feeds` 打桩、`make defconfig` 用最小 Makefile 追加 `CONFIG_TARGET_SUBTARGET`），
+  让 `build.sh` 真正执行到 `cd "$TREE"` 之后的门禁段：**修复前复现同一条 die；修复后打出**
+  `[build] 阶段二 NSS 提供者校验通过：ssdk / dp 由默认基线内编，drv 由承载包 v17 配套预编译件提供…`
+- 负例：从清单里抽掉 `qca-nss-drv.ko` 行后，判据**仍判缺件** ⇒ 门禁没有形同虚设；正例复核在位。
+- 另跑 `build.yml` 抽样逻辑（pipefail 环境）：10 个成员全部命中。
+
+### 30.6 已知噪声（非本仓缺陷）
+
+- 同一份日志里还有 `fatal: remote error: upload-pack: not our ref ee53a240…` 与
+  `fatal: Invalid revision range ee53a240..HEAD` 各两次，来自 `feeds update` 对外部 feed 仓库的拉取
+  （该 pin commit 在上游已被移除）。**不影响本仓构建**（`feeds update/install` 仍返回 0，构建照常推进）；
+  `ee53a240` 在本仓与基线树 `feeds.conf*` 里均无踪迹。若之后出现据此的缺包报错，再按缺件 feed 处理。

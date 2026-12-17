@@ -228,9 +228,16 @@ case "$(basename "${CONFIG_FILE:-}")" in
 		fi
 		# 存在性证据：承载包 rootfs.tgz 内必须确实带 v17 配套 qca-nss-drv.ko，
 		# 否则关内编后 drv 缺位，umac/qca_ol/wifi_3_0 无法满足依赖。
-		_drv_pkg="overlay/package/network/services/nwrt-wifi/files/rootfs.tgz"
-		if [ ! -f "$_drv_pkg" ] || ! tar tzf "$_drv_pkg" 2>/dev/null | grep -q '^\./lib/modules/[^/]*/qca-nss-drv\.ko$'; then
-			die "承载包 $_drv_pkg 内缺少 lib/modules/<ver>/qca-nss-drv.ko（v17 配套预编译件）；已关闭内编 drv，包内必须带这颗。"
+		_drv_pkg="$REPO_ROOT/overlay/package/network/services/nwrt-wifi/files/rootfs.tgz"
+		if [ ! -f "$_drv_pkg" ]; then
+			die "承载包 ${_drv_pkg#"$REPO_ROOT/"} 不存在（承载包缺失）；已关闭内编 drv，包内必须带 v17 配套预编译 qca-nss-drv.ko。"
+		fi
+		# 注意：本脚本 set -o pipefail；不可用 `tar tzf ... | grep -q` —— grep -q 命中即退出
+		# 会把 tar 打成 SIGPIPE（`tar: stdout: write error`, exit 2），pipefail 遂将整条判为失败、
+		# 误报「包内缺件」。故整份收进变量后再匹配（与 apply-overlays.sh 同一写法，只用 here-string）。
+		_drv_list="$(tar tzf "$_drv_pkg" 2>/dev/null || true)"
+		if ! grep -q '^\./lib/modules/[^/]*/qca-nss-drv\.ko$' <<<"$_drv_list"; then
+			die "承载包 ${_drv_pkg#"$REPO_ROOT/"} 内缺少 lib/modules/<ver>/qca-nss-drv.ko（v17 配套预编译件）；已关闭内编 drv，包内必须带这颗。"
 		fi
 		log "阶段二 NSS 提供者校验通过：ssdk / dp 由默认基线内编，drv 由承载包 v17 配套预编译件提供（与 qca-wifi wifili ABI 同源）"
 		;;
